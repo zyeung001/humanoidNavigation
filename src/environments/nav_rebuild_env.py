@@ -7,7 +7,7 @@ reset, body-frame waypoint observations, progress-along-path reward.
 Replaces the walking_policy + nav_controller decomposition. Single policy
 takes goal in, emits torques out. No velocity-command interface.
 
-See NAVIGATION_REBUILD_PLAN.md (origin/plan/navigation-rebuild) for the
+See docs/NAVIGATION_REBUILD_PLAN.md (origin/plan/navigation-rebuild) for the
 full motivation and phase plan.
 """
 
