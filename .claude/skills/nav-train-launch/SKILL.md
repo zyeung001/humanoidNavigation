@@ -1,11 +1,14 @@
 ---
 name: nav-train-launch
-description: Construct the correct next training launch command — walking transfer from standing, nav phase resume, or obs-dim expansion. Use when the user asks for the command to run or what to do next after an eval.
+description: Construct the correct next Humanoid-v5 training launch command — walking transfer from standing, nav phase resume, or obs-dim expansion. Use when the user asks for the next walking-transfer or maze-navigation command. NOT for real-robot standing or walking runs (config/experiments/).
 ---
 
 # nav-train-launch
 
 ## When to trigger
+
+**Check the track first.** Humanoid-v5 walking and maze runs only. A real-robot run launches with
+`python scripts/train_standing.py --config config/experiments/<name>.yaml --wandb online` (see `config/CLAUDE.md`).
 
 - "whats the command" / "give me the command" / "the command in one line"
 - "what do i do next?" after an eval verdict
@@ -30,10 +33,10 @@ $env:PYTHONUTF8=1; $env:HN_MODELS_DIR="D:\hn_models"; python scripts/train_walki
 
 ## Case B — Nav phase resume
 
-`--model` WITHOUT standing flags + matching `--vecnorm`. b91a244 walker is 1493-dim → run `scripts/expand_obs_dims.py` first (1493→1495). train_nav.py ignores HN_MODELS_DIR → pass `--output-dir D:\hn_models\runs\<name>` explicitly.
+`--model` WITHOUT standing flags + matching `--vecnorm`. b91a244 walker is 1493-dim → run `scripts/nav/expand_obs_dims.py` first (1493→1495). train_nav.py ignores HN_MODELS_DIR → pass `--output-dir D:\hn_models\runs\<name>` explicitly.
 
 ```
-$env:PYTHONUTF8=1; python scripts/train_nav.py --model <prev>\model_final.zip --vecnorm <prev>\vecnorm_final.pkl --output-dir D:\hn_models\runs\<name> --timesteps 30000000 --procedural --upright-bonus-weight 1.0
+$env:PYTHONUTF8=1; python scripts/nav/train_nav.py --model <prev>\model_final.zip --vecnorm <prev>\vecnorm_final.pkl --output-dir D:\hn_models\runs\<name> --timesteps 30000000 --procedural --upright-bonus-weight 1.0
 ```
 
 ## Phase knobs

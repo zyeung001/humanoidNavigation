@@ -9,7 +9,7 @@ authority is bounded and it cannot drive the instability. The SAME object runs i
 and on hardware (deploy), so there is no sim2real gap in the baseline.
 
 Recovery on a no-ankle biped is the HIP strategy, and the sign of the tilt->joint map is not
-obvious to derive, so it is PARAMETERIZED and tuned in sim (scripts/find_balance_signs.py): the
+obvious to derive, so it is PARAMETERIZED and tuned in sim (scripts/debug/find_balance_signs.py): the
 correct sign is whichever makes the baseline ALONE reduce a push-induced fall.
 
 Output is an additive delta in sim joint-angle space (radians), applied as
