@@ -1,11 +1,14 @@
 ---
 name: nav-train-launch
-description: Construct the correct next training launch command — walking transfer from standing, nav phase resume, or obs-dim expansion. Use when the user asks for the command to run or what to do next after an eval.
+description: Construct the correct next Humanoid-v5 training launch command — walking transfer from standing, nav phase resume, or obs-dim expansion. Use when the user asks for the next walking-transfer or maze-navigation command. NOT for real-robot standing or walking runs (config/experiments/).
 ---
 
 # nav-train-launch
 
 ## When to trigger
+
+**Check the track first.** Humanoid-v5 walking and maze runs only. A real-robot run launches with
+`python scripts/train_standing.py --config config/experiments/<name>.yaml --wandb online` (see `config/CLAUDE.md`).
 
 - "whats the command" / "give me the command" / "the command in one line"
 - "what do i do next?" after an eval verdict
