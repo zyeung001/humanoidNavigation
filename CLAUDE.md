@@ -114,8 +114,6 @@ Older notes and models may say 1493: that is the 9-dim command block, before yaw
 
 ## Pitfalls: Humanoid-v5
 
-- **Missing model file**: `training_config.yaml` sets `xml_file: models/custom_humanoid.xml`, which is
-  not in git. `xml_file: null` gives the standard Humanoid-v5.
 - **VecNormalize mismatch**: always load the `.pkl` that belongs to the model; standing and walking
   have different obs sizes.
 - **log_std explosion**: unclamped it can reach ~9 (std ~8000). The training scripts clamp it.

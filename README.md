@@ -86,11 +86,7 @@ steers the walker through a maze. A second version trains one policy end to end;
 python scripts/nav/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
 ```
 
-Two things to know on a fresh clone:
-
-- Trained walking weights are not in git, so train a walker before running a maze.
-- `config/training_config.yaml` points at `models/custom_humanoid.xml`, which is not in git either.
-  Set `xml_file: null` in its `standing:` and `walking:` sections to use the standard Humanoid-v5.
+Trained walking weights are not in git, so train a walker before running a maze.
 
 ## Layout
 
