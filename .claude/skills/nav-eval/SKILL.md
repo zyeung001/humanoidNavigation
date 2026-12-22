@@ -1,11 +1,15 @@
 ---
 name: nav-eval
-description: Evaluate a finished navigation/walking model across the full maze suite (corridor, L, U, procedural), compute the composite, record video, and apply the gait gate. Use whenever the user reports a finished run, asks whether it worked, asks to run eval, or pastes a "Saved final model:" line.
+description: Evaluate a finished Humanoid-v5 maze navigation model across the full maze suite (corridor, L, U, procedural), compute the composite, record video, and apply the gait gate. Use when a finished run is a maze/nav run (train_nav.py, train_maze.py) and the user asks whether it worked, asks to run eval, or pastes its "Saved final model:" line. NOT for real-robot standing or walking runs (config/experiments/, runs/<name>).
 ---
 
 # nav-eval
 
 ## When to trigger
+
+**Check the track first.** This skill is only for Humanoid-v5 maze runs. For a real-robot run
+(`config/experiments/*.yaml`, output in `runs/<name>/`) use `python scripts/eval_standing.py --run runs/<name>`
+then `python scripts/compare_models.py` instead (see `scripts/CLAUDE.md`; walking: PR #57).
 
 Fire when the user has a trained nav model and wants a verdict. Concrete examples (drawn from real sessions):
 

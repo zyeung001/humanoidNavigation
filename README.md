@@ -1,204 +1,117 @@
 # Humanoid Navigation
 
-**End-to-end reinforcement learning for humanoid locomotion and autonomous maze navigation.**
+Reinforcement learning for a small 3D-printed humanoid: train it in MuJoCo, score it on a fixed
+set of pushes and faults, and run the result on the real robot.
 
-Train a simulated humanoid to stand, walk with velocity commands, and navigate procedurally generated mazes — all in MuJoCo with PPO.
+<img src="docs/images/humanoid_real_v2.png" width="420" alt="MuJoCo model of the 17-servo humanoid">
 
-## Training Pipeline
+The robot has 17 servos, stands about 0.75 m tall and weighs about 2 kg. A Raspberry Pi runs the
+40 Hz control loop using only NumPy.
 
-```
-                    Transfer Learning
-Standing (5M steps) ──────────────────> Walking (30M steps) ──────────> Maze Navigation
-                                                                        (zero-shot)
+## Where the project is now
 
-┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────┐
-│ StandingCurriculumEnv│  │ WalkingCurriculumEnv │  │ NavigationController│
-│                     │  │                     │  │                     │
-│ 6-stage curriculum  │  │ 3-stage curriculum  │  │ A* pathfinding      │
-│ 0.80m → 1.40m      │──│ 0.15 → 0.80 m/s    │──│ Pure pursuit control│
-│ Height balancing    │  │ Velocity tracking   │  │ Frozen walking PPO  │
-│ Domain randomization│  │ Push perturbations  │  │ Procedural mazes    │
-└─────────────────────┘  └─────────────────────┘  └─────────────────────┘
-```
+| Track | Status |
+|-------|--------|
+| **Real robot, standing** | Runs on hardware. The best controller so far is a small hand-written feedback law on the knees. No PPO policy has beaten it yet. |
+| **Real robot, walking** | In progress, in simulation only ([PR #57](https://github.com/zyeung001/humanoidNavigation/pull/57)). |
+| **Simulated Humanoid-v5** | The project's first track: stand, walk on command, then find a way through mazes. Not the current focus. |
 
-**Key ideas:**
-- **Curriculum learning** — progressive difficulty prevents reward hacking and collapse
-- **Transfer learning** — standing policy bootstraps walking (obs space extended 1484 → 1493 dims, value function re-initialized)
-- **Zero-shot navigation** — walking policy is frozen; a classical planner (A* + pure pursuit) issues velocity commands
+## What we know so far
 
-## Results
+Standing controllers are scored by `scripts/eval_standing.py`: 19 scenarios (pushes, kicks, leans,
+sensor and servo faults) at fixed seeds. The score is the average percentage of a 15 s test spent
+upright, so 100 means it never fell.
 
-| Capability | Performance |
-|------------|-------------|
-| Standing balance | 1.29m ± 0.04m height, 90%+ success over 1500-step episodes |
-| Walking speed range | 0 – 0.80 m/s, command-conditioned (vx, vy, yaw) |
-| Orientation stability | q_w > 0.98 (near-perfect upright) |
-| Robustness | Survives ±5% mass/friction perturbation, 20–80N push forces |
-| Maze navigation | Solves corridor, L-maze, U-maze, and procedural DFS/Prim's mazes |
+| Controller (suite `standing-v2`, original 12 cm feet) | Score |
+|---|---|
+| Hip feedback law, no network | 74.8 ± 2.7 |
+| Hold a straight pose, no feedback | 68.6 ± 3.1 |
+| Hold the measured hardware pose, no feedback | 60.9 ± 2.0 |
+| PPO, 215M steps | 16.0 ± 0.5 |
+| PPO, 195M steps | 14.1 ± 0.7 |
 
-## Quick Start
+- **The two PPO policies had learned to lean on a bug.** The simulated right hip rested against a
+  stop the real robot does not have. They fell sideways on hardware, and in simulation once the bug
+  was fixed.
+- **Holding still is the bar to beat.** An untrained network scores the same as the straight pose,
+  so a policy that cannot beat it is not balancing.
+- **A better simulator changed the answer.** The model now includes the play measured in the robot's
+  legs and its new 16 cm feet. On that model the hip law makes things worse and a knee law helps.
+  Scores on the two models are not comparable.
 
-### Installation
+The full history is in the [pull requests](https://github.com/zyeung001/humanoidNavigation/pulls?q=is%3Apr)
+and in the header of each file in `config/experiments/`.
 
-```bash
-make setup
-# or: pip install -r requirements.txt
-```
+## Install
 
-Requires Python 3.10+ and a working MuJoCo installation.
-
-### Train
+Python 3.10 or newer.
 
 ```bash
-# Standing controller (from scratch)
-make train-standing ARGS="--timesteps 5000000"
-
-# Walking controller (transfer from standing — recommended)
-make train-walking ARGS="--from-standing --model models/best_standing_model.zip --timesteps 30000000"
-
-# Resume walking training (paths created by ModelManager during training)
-make train-walking ARGS="--model models/walking/final/final_walking_model.zip --vecnorm models/walking/final/vecnorm_walking.pkl"
+pip install -r requirements.txt     # or: make setup   (Linux/macOS, creates .venv)
+python -m pytest                    # check the install
 ```
 
-### Evaluate
+On Windows, set `PYTHONUTF8=1` first; several scripts print characters the default console
+encoding rejects.
+
+## Real robot
 
 ```bash
-# Evaluate + record video
-make evaluate ARGS="--task walking --model models/walking/final/final_walking_model.zip --record"
+# Train. An experiment file is a base config plus only the keys that change.
+python scripts/train_standing.py --config config/experiments/flex_plant_v2.yaml
 
-# Walking with specific velocity command
-make evaluate ARGS="--task walking --model models/walking/final/final_walking_model.zip --vx 1.0 --vy 0.0 --record"
+# Score a run, then rank everything scored so far
+python scripts/eval_standing.py --run runs/<name>
+python scripts/compare_models.py
+
+# Export the knee law for the robot, then run it from the laptop
+python scripts/deploy/export_policy.py --prior-only --pose-from-config \
+    --config config/experiments/flex_plant_v2.yaml --out models/kneelaw.npz
+python scripts/robot_run.py run -- --policy-npz models/kneelaw.npz \
+    --residual-config config/stances/knee2.yaml
 ```
 
-### Maze Navigation
+`robot_run.py` copies the files to the Pi, checks them, runs the controller, then fetches the logs
+and writes a report. Read [scripts/deploy/README.md](scripts/deploy/README.md) before powering the
+servos.
+
+## Simulated Humanoid-v5: walking and mazes
+
+Standing trains first, walking starts from the standing policy, and a planner (A* plus pure pursuit)
+steers the walker through a maze. A second version trains one policy end to end; its design is in
+[docs/NAVIGATION_REBUILD_PLAN.md](docs/NAVIGATION_REBUILD_PLAN.md). The training recipe is
+[config/README.md](config/README.md).
 
 ```bash
-# Corridor maze with video
 python scripts/nav/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
-
-# Random 5x5 maze
-python scripts/nav/run_maze_nav.py --maze-type dfs_5x5 --model models/walking/best/model.zip --record
-
-# Open arena
-python scripts/nav/run_maze_nav.py --maze-type open --model models/walking/best/model.zip --speed 0.3 --record
 ```
 
-Available maze types: `corridor`, `open`, `l_maze`, `u_maze`, `medium`, `open_arena`, `dfs_3x3`, `dfs_5x5`, `prims_3x3`, `prims_5x5`
+Two things to know on a fresh clone:
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--maze-type` | `corridor` | Maze layout |
-| `--model` | required | Path to walking model `.zip` |
-| `--vecnorm` | auto-detect | Path to VecNormalize `.pkl` |
-| `--speed` | `0.3` | Target walking speed (m/s) |
-| `--cell-size` | `2.0` | Maze cell size in meters |
-| `--max-steps` | `5000` | Max simulation steps |
-| `--record` | off | Save video to `data/videos/maze_nav.mp4` |
+- Trained walking weights are not in git, so train a walker before running a maze.
+- `config/training_config.yaml` points at `models/custom_humanoid.xml`, which is not in git either.
+  Set `xml_file: null` in its `standing:` and `walking:` sections to use the standard Humanoid-v5.
 
-## Project Structure
+## Layout
 
-```
-humanoidNavigation/
-├── config/
-│   └── training_config.yaml        # All hyperparameters (standing, walking, maze)
-├── models/                         # Trained weights + VecNormalize stats
-│   ├── best_standing_model.zip     # Standing model
-│   ├── vecnorm.pkl                 # Standing normalization stats
-│   └── walking/final/              # Walking model (more dirs created during training)
-├── scripts/
-│   ├── train_standing.py           # Standing training entry point
-│   ├── train_walking.py            # Walking training entry point
-│   ├── evaluate.py                 # Unified evaluation + video recording
-│   ├── run_maze_nav.py             # Maze navigation demo
-│   ├── record_video.py             # Legacy video recording
-│   └── debug/                      # Diagnostic and analysis tools
-├── src/
-│   ├── core/                       # Reward calculator + velocity command generator
-│   │   ├── rewards.py              # Gaussian kernel rewards (RewardCalculator)
-│   │   └── command_generator.py    # Velocity command sampling with smoothing
-│   ├── environments/               # Gym wrappers + curriculum learning
-│   │   ├── standing_env.py         # Standing balance environment
-│   │   ├── standing_curriculum.py  # 6-stage height curriculum
-│   │   ├── walking_env.py          # Command-conditioned walking environment
-│   │   └── walking_curriculum.py   # 3-stage speed curriculum
-│   ├── maze/                       # Maze generation, solving, and navigation
-│   │   ├── maze_generator.py       # DFS and Prim's procedural generation
-│   │   ├── maze_maps.py            # Predefined maze layouts
-│   │   ├── maze_mjcf.py            # Grid → MuJoCo XML with physical walls
-│   │   ├── solver.py               # A* pathfinding
-│   │   ├── navigation_controller.py # Pure pursuit waypoint following
-│   │   └── maze_renderer.py        # Top-down minimap overlay
-│   ├── training/                   # Transfer learning + model management
-│   │   ├── transfer_utils.py       # Standing → walking policy transfer
-│   │   ├── model_manager.py        # Checkpoint organization
-│   │   ├── callbacks.py            # WandB logging callbacks
-│   │   └── schedules.py            # LR and clip range decay schedules
-│   ├── agents/                     # High-level agent wrapper + diagnostics
-│   └── utils/                      # Visualization utilities
-├── Makefile                        # Build targets (setup, train, evaluate, lint)
-└── requirements.txt
-```
+| Path | What is in it |
+|------|---------------|
+| `src/environments/` | Gym environments: standing, walking, turning, mazes |
+| `src/robustness/` | The scenarios, the score and the validation video |
+| `src/training/` | Experiment files, callbacks, logging, transfer between tasks |
+| `src/core/`, `src/maze/` | Rewards and commands; maze generation and planning |
+| `scripts/` | Entry points: train, score, compare, film, run the robot |
+| `scripts/deploy/` | The code that runs on the Pi, plus calibration tools |
+| `scripts/debug/`, `scripts/camera/` | Diagnose a hardware run; measure it from a phone video |
+| `scripts/model/`, `scripts/nav/`, `scripts/turning/` | Robot model tools; maze navigation; turning study |
+| `config/` | Base configs, experiments, stances, robot calibration |
+| `models/` | Robot models (MJCF and meshes) and recorded scores |
+| `docs/`, `hardware/`, `tests/` | Design notes; printable parts; tests |
 
-## Technical Details
+Folders with their own `CLAUDE.md` have the detailed notes. They are written for coding agents and
+work just as well for people.
 
-### Observation Space
+## Contributing
 
-| Component | Dims | Notes |
-|-----------|------|-------|
-| Humanoid-v5 base | 365 | Joint positions, velocities, contact forces |
-| COM features | +6 | Center of mass position + velocity |
-| History stacking | x4 | Temporal context for velocity estimation |
-| Command block | +9 | Walking only: cmd, actual, error vectors |
-| **Standing total** | **1484** | (365 + 6) x 4 |
-| **Walking total** | **1493** | 1484 + 9 |
-
-### Network Architecture
-
-- Policy: `[512, 512, 256]` MLP with SiLU activation
-- Value: `[512, 512, 256]` MLP (separate network)
-- Orthogonal initialization
-- Action space: 17 continuous joint torques
-
-### Reward Design
-
-Walking uses Gaussian kernel rewards for smooth gradients:
-
-```
-reward = weight * exp(-bandwidth * ||error||^2)
-```
-
-Dominant signal is velocity tracking (weight=25.0, bandwidth=2.0). Additional terms for height maintenance, upright orientation, action smoothness, and arm posture.
-
-### Transfer Learning
-
-Standing → walking transfer extends observation statistics and re-initializes critical components:
-
-1. `VecNormalizeExtender` — grows obs normalization from 1484 → 1493 dims
-2. `PolicyTransfer` — copies weights, Xavier-initializes command dimensions
-3. `WarmupCollector` — 10k random steps to populate normalization statistics
-4. Value function re-initialized (standing values corrupt walking gradients)
-5. `log_std` reset (standing models can have std ~8000)
-
-### Curriculum Learning
-
-**Standing (6 stages):** Progressive height targets from 0.80m to 1.40m with increasing episode length requirements and domain randomization.
-
-**Walking (3 stages):** Progressive speed from 0.15 to 0.80 m/s with increasing push perturbation strength and direction diversity. Anti-exploit mechanism requires actual movement to advance.
-
-## Configuration
-
-All hyperparameters in `config/training_config.yaml` under `standing:`, `walking:`, and `maze:` keys. Covers network architecture, learning rate schedules, reward weights, curriculum stages, and domain randomization.
-
-## Requirements
-
-| Package | Purpose |
-|---------|---------|
-| `gymnasium[mujoco]` | MuJoCo physics simulation |
-| `stable-baselines3` | PPO implementation |
-| `torch` | Neural network backend |
-| `opencv-python` | Video recording |
-| `numpy` | Array computation |
-| `matplotlib` | Visualization |
-| `pyyaml` | Configuration |
-
-Optional: `wandb` for experiment tracking.
+`main` changes only through pull requests, and `ruff check .` and `python -m pytest` must pass.
+[CLAUDE.md](CLAUDE.md) has the workflow.
