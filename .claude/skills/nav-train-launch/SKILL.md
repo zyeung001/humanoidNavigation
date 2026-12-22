@@ -30,10 +30,10 @@ $env:PYTHONUTF8=1; $env:HN_MODELS_DIR="D:\hn_models"; python scripts/train_walki
 
 ## Case B — Nav phase resume
 
-`--model` WITHOUT standing flags + matching `--vecnorm`. b91a244 walker is 1493-dim → run `scripts/expand_obs_dims.py` first (1493→1495). train_nav.py ignores HN_MODELS_DIR → pass `--output-dir D:\hn_models\runs\<name>` explicitly.
+`--model` WITHOUT standing flags + matching `--vecnorm`. b91a244 walker is 1493-dim → run `scripts/nav/expand_obs_dims.py` first (1493→1495). train_nav.py ignores HN_MODELS_DIR → pass `--output-dir D:\hn_models\runs\<name>` explicitly.
 
 ```
-$env:PYTHONUTF8=1; python scripts/train_nav.py --model <prev>\model_final.zip --vecnorm <prev>\vecnorm_final.pkl --output-dir D:\hn_models\runs\<name> --timesteps 30000000 --procedural --upright-bonus-weight 1.0
+$env:PYTHONUTF8=1; python scripts/nav/train_nav.py --model <prev>\model_final.zip --vecnorm <prev>\vecnorm_final.pkl --output-dir D:\hn_models\runs\<name> --timesteps 30000000 --procedural --upright-bonus-weight 1.0
 ```
 
 ## Phase knobs

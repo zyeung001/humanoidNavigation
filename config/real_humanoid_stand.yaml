@@ -90,7 +90,7 @@
 #     --vecnorm models/vecnorm_real_standing_residual.pkl \
 #     --timesteps 100000000
 #
-# GATES before deploying: scripts/gate_standing_kick.py at lin 0.15 / yaw 0.5 with THIS
+# GATES before deploying: scripts/debug/gate_standing_kick.py at lin 0.15 / yaw 0.5 with THIS
 # config, then export npz, md5-push, deploy with
 #   --residual-config config/real_humanoid_stand.yaml  (+ --trim as needed on robot).
 

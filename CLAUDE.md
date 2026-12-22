@@ -95,7 +95,7 @@ make train-walking ARGS="--from-standing --model models/best_standing_model.zip 
 make evaluate ARGS="--task walking --model models/walking/final/final_walking_model.zip --record"
 
 # Maze navigation
-python scripts/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
+python scripts/nav/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
 
 # Real-robot standing: experiment -> robustness score -> compare (see scripts/CLAUDE.md)
 python scripts/train_standing.py --config config/experiments/stand_pushes.yaml --wandb online

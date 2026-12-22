@@ -26,7 +26,7 @@ Model `.zip` + matching `vecnorm .pkl` (same dir, `model_final.zip` ↔ `vecnorm
 All four maze classes, 50 episodes each. One line per command ([[feedback_command_format]]), output to D: ([[feedback_output_to_d_drive]]), `$env:PYTHONUTF8=1` once per shell (eval_nav.py prints `❯` → cp1252 crash). Eval is long; launch with **run_in_background** and poll.
 
 ```
-$env:PYTHONUTF8=1; python scripts/eval_nav.py --model <M> --vecnorm <V> --maze-type corridor --episodes 50 --record --log D:\hn_models\eval\<run>\corridor.jsonl --video-dir D:\hn_models\eval\<run>\video_corridor
+$env:PYTHONUTF8=1; python scripts/nav/eval_nav.py --model <M> --vecnorm <V> --maze-type corridor --episodes 50 --record --log D:\hn_models\eval\<run>\corridor.jsonl --video-dir D:\hn_models\eval\<run>\video_corridor
 ```
 Repeat with `--maze-type L`, `--maze-type U`, `--maze-type procedural`.
 

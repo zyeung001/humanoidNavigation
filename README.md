@@ -74,13 +74,13 @@ make evaluate ARGS="--task walking --model models/walking/final/final_walking_mo
 
 ```bash
 # Corridor maze with video
-python scripts/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
+python scripts/nav/run_maze_nav.py --maze-type corridor --model models/walking/best/model.zip --record
 
 # Random 5x5 maze
-python scripts/run_maze_nav.py --maze-type dfs_5x5 --model models/walking/best/model.zip --record
+python scripts/nav/run_maze_nav.py --maze-type dfs_5x5 --model models/walking/best/model.zip --record
 
 # Open arena
-python scripts/run_maze_nav.py --maze-type open --model models/walking/best/model.zip --speed 0.3 --record
+python scripts/nav/run_maze_nav.py --maze-type open --model models/walking/best/model.zip --speed 0.3 --record
 ```
 
 Available maze types: `corridor`, `open`, `l_maze`, `u_maze`, `medium`, `open_arena`, `dfs_3x3`, `dfs_5x5`, `prims_3x3`, `prims_5x5`
