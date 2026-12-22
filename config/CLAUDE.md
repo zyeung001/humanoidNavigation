@@ -9,6 +9,9 @@
 | `training_config.yaml` | Base config — defaults for `standing`, `walking`, `maze` |
 | `variants/03_yaw.yaml` | Stage 3 override: add yaw control to a walker |
 | `variants/04_omni_sustained.yaml` | Stage 4 override: omnidirectional + sustained turning |
+| `real_humanoid_stand.yaml` | Real robot: base for every file in `experiments/` |
+| `real_humanoid_config.yaml` | Real robot: the first full config (smoke test, jitter tool) |
+| `archive/` | Superseded `real_humanoid_*` configs — see its README |
 | `variants/archive/` | Research history — see its README, do not use for new training |
 | `camera/tags.yaml` | Camera ground truth: AprilTag id -> link, size, mount face; joint pairs vs encoders (`scripts/camera/`) |
 | `camera/<phone>.yaml` | Phone intrinsics from `scripts/camera/calibrate_camera.py`, one per phone + video mode |
@@ -30,6 +33,20 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
 - `training_scenarios: {mix: {name: weight}, adaptive: <floor>|false, define: {...}}` mixes
   scenarios from `src/robustness/scenarios.py` TRAINING into training episodes.
 - One variable per file. obs_history / net_arch changes cannot resume old weights.
+- `algo: ppo | ppo_adaptive_kl` (default ppo) + `adaptive_kl: {desired_kl, lr_min, lr_max}`: PPO whose
+  LR is set per minibatch from the KL it produces (`src/training/adaptive_kl_ppo.py`); needs
+  `target_kl: null`. `clip_range_vf` clips the value update. `privileged_critic: true`: the env appends
+  sim truth after the 228 actor dims and the policy's actor reads only those (asymmetric_policy.py;
+  export ships the actor alone). `critic_warmup: {warmup_steps, rampup_steps, max_scale, extra_vf_epochs}`
+  freezes the actor while a new critic learns (use rampup 0 / max_scale 1 with ppo_adaptive_kl).
+- `lcp_lambda` (default 0; needs `algo: ppo_adaptive_kl`): LCP smoothness, loss += lambda *
+  mean ||d mu / d obs_norm||^2 on the action MEAN. `lcp_batch` (default 0 = all): estimate it on
+  that many samples per minibatch (same expectation, cheaper). Runs: `flex_plant_v3_lcp1e-3`
+  (stopped at 10M: no change in jitter vs v3, the term was ~0.02% of the loss),
+  `flex_plant_v3_lcp1e-2` (10x stronger, lcp_batch 1024), `flex_plant_v3_lcp3e-3`.
+- `early_stop: {mode: warn|stop|off, after, k_se}` (defaults `warn`, 15M, 2.0): end a run whose
+  best checkpoint has not beaten its own start eval by k_se paired SE after `after` steps.
+  `warn` only reports; `--no-early-stop` turns it off for one run (e.g. to resume a stopped one).
 - `validation_video: {enabled, width, height, fps, checkpoint}` (code defaults: on, except for
   `env_kind: real_turning` / `real_walking`; 960x540; 20 fps; `best`, or `final`): the end-of-run
   video. No YAML needs it; `--no-video` turns it off for one run.

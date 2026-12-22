@@ -53,9 +53,12 @@ from src.environments.real_walking_env import make_real_walking_env
 from src.robustness import SUITE_VERSION, ScenarioWrapper, training_scenarios
 from src.robustness.suite import default_workers, git_sha
 from src.training.experiment import RunDir, load_experiment
-from src.training.robustness_eval import RobustnessEvalCallback
+from src.training.adaptive_kl_ppo import AdaptiveKLPPO
+from src.training.asymmetric_policy import AsymmetricActorCriticPolicy
+from src.training.robustness_eval import EARLY_STOP_DEFAULTS, RobustnessEvalCallback
 from src.training.run_logger import MetricsSink, TrainingLogger, start_wandb
 from src.training.schedules import lr_schedule, clip_schedule
+from src.training.transfer_callbacks import ValueFunctionWarmupCallback
 
 
 def _validation_video(run, standing: dict, sink, step: int, vv: dict):
@@ -300,6 +303,9 @@ def main():
                              'training: checks an experiment file in a minute, not an hour')
     parser.add_argument('--no-video', action='store_true',
                         help='skip the end-of-run validation video (standing.validation_video)')
+    parser.add_argument('--no-early-stop', action='store_true',
+                        help='never end training early on a plateau (standing.early_stop); '
+                             'use it to resume a run that early stop ended')
     parser.add_argument('--resume-run', type=str, default=None,
                         help='continue a run that stopped (crash, Ctrl+C, power) in its own '
                              'directory and W&B run, from its furthest-trained saved weights')
@@ -454,6 +460,27 @@ def main():
     resume = args.model is not None
     device = standing.get('device', 'cuda' if torch.cuda.is_available() else 'cpu')
 
+    # Algorithm: SB3's PPO, or PPO whose LR follows the KL it produces (adaptive_kl_ppo.py).
+    algo = standing.get('algo', 'ppo')
+    if algo not in ('ppo', 'ppo_adaptive_kl'):
+        raise SystemExit(f"algo must be ppo or ppo_adaptive_kl, not {algo!r}")
+    algo_cls = AdaptiveKLPPO if algo == 'ppo_adaptive_kl' else PPO
+    algo_kwargs = {}
+    if algo == 'ppo_adaptive_kl':
+        ak = standing.get('adaptive_kl') or {}
+        algo_kwargs = {k: float(ak[k]) for k in ('desired_kl', 'lr_min', 'lr_max') if k in ak}
+        algo_kwargs['lcp_lambda'] = float(standing.get('lcp_lambda', 0.0))   # smoothness penalty
+        algo_kwargs['lcp_batch'] = int(standing.get('lcp_batch', 0))         # 0 = whole minibatch
+    elif standing.get('lcp_lambda'):
+        raise SystemExit("lcp_lambda needs algo: ppo_adaptive_kl")
+    # Privileged critic: the env appends sim truth after the actor's obs; the actor only reads
+    # the first actor_obs_dim (asymmetric_policy.py), so export and the robot see no change.
+    policy_cls = 'MlpPolicy'
+    if standing.get('privileged_critic'):
+        policy_cls = AsymmetricActorCriticPolicy
+        policy_kwargs = {**policy_kwargs, 'actor_obs_dim': int(vec.get_attr('actor_obs_dim', [0])[0])}
+    clip_range_vf = standing.get('clip_range_vf')
+
     if resume:
         try:
             print(f"Loading model from: {args.model}")
@@ -462,8 +489,8 @@ def main():
             # a model trained on the old ctrlrange-sized space resume under
             # wide_action_space (or after a range correction in the MJCF) instead of failing
             # SB3's space check. A changed SHAPE still fails, as it should.
-            model = PPO.load(args.model, env=env, device=device,
-                             custom_objects={"action_space": env.action_space})
+            model = algo_cls.load(args.model, env=env, device=device,
+                                  custom_objects={"action_space": env.action_space})
 
             # Update schedules for continued training
             model.learning_rate = lr_fn
@@ -496,8 +523,8 @@ def main():
             sys.exit(1)
 
     if not resume:
-        model = PPO(
-            policy='MlpPolicy',
+        model = algo_cls(
+            policy=policy_cls,
             env=env,
             learning_rate=lr_fn,
             n_steps=int(standing.get('n_steps', 2048)),
@@ -512,10 +539,12 @@ def main():
             # flex_plant-1025-0011 ran approx_kl 0.2-0.8 with half the samples clipped: updates far
             # past the trust region. target_kl stops an update's epochs early once it is crossed.
             target_kl=(None if standing.get('target_kl') is None else float(standing['target_kl'])),
+            clip_range_vf=(None if clip_range_vf is None else float(clip_range_vf)),
             policy_kwargs=policy_kwargs,
             seed=seed,
             verbose=int(standing.get('verbose', 1)),
             device=device,
+            **algo_kwargs,
         )
         learn_timesteps = total_timesteps
         reset_num_timesteps = True
@@ -535,6 +564,10 @@ def main():
                                    0 if standing.get('env_kind') in NOT_STANDING else 5_000_000)))
     adaptive = (standing.get('training_scenarios') or {}).get('adaptive')
     floor = (None if not adaptive else 0.25 if adaptive is True else float(adaptive))
+    # Stop on a plateau: see src/training/robustness_eval.py. 'warn' (the default) only reports.
+    early_stop = {**EARLY_STOP_DEFAULTS, **(standing.get('early_stop') or {})}
+    if args.no_early_stop:
+        early_stop['mode'] = 'off'
 
     callbacks = [
         EntropyScheduleCallback(initial_ent, final_ent, verbose=1),
@@ -548,6 +581,17 @@ def main():
     ck_every = int(standing.get('checkpoint_every', 0))
     if ck_every > 0:
         callbacks.append(PeriodicCheckpoint(run.root / 'checkpoints', every=ck_every))
+    # Critic warm-up: the actor frozen while a fresh (privileged) critic learns the returns
+    # (rampup 0 and max_scale 1: then full-size actor updates -- a ramp would shrink the applied
+    # steps and the adaptive LR would grow to make up for it). Not re-added past the warm-up on
+    # a resume: it would freeze the actor again and reset Adam.
+    warm = standing.get('critic_warmup')
+    if warm and int(model.num_timesteps) < int(warm.get('warmup_steps', 0)):
+        callbacks.append(ValueFunctionWarmupCallback(
+            warmup_steps=int(warm.get('warmup_steps', 1_000_000)),
+            rampup_steps=int(warm.get('rampup_steps', 0)),
+            max_scale=float(warm.get('max_scale', 1.0)),
+            extra_vf_epochs=int(warm.get('extra_vf_epochs', 0)), verbose=1))
     if eval_every > 0:
         callbacks.append(RobustnessEvalCallback(
             standing, run, sink, every=eval_every,
@@ -555,7 +599,7 @@ def main():
             workers=int(standing.get('robustness_eval_workers', min(11, default_workers()))),
             keep=int(standing.get('robustness_eval_keep', 5)),
             at_start=bool(standing.get('robustness_eval_at_start', True)),
-            mix=mix, adaptive_floor=floor))
+            mix=mix, adaptive_floor=floor, early_stop=early_stop))
 
     # Train
     print(f"\n{'='*60}")
@@ -567,12 +611,23 @@ def main():
     print(f"  Environments: {n_envs}")
     print(f"  Device: {device}")
     print(f"  VecNormalize: {'LOADED' if vecnorm_loaded else 'NEW'}")
-    print(f"  Policy: {n_params:,} parameters, obs {env.observation_space.shape[0]}")
+    print(f"  Policy: {n_params:,} parameters, obs {env.observation_space.shape[0]}"
+          + (f" (actor {policy_kwargs['actor_obs_dim']}, critic all)" if standing.get('privileged_critic') else ''))
+    print(f"  Algorithm: {algo}" + (f" (desired_kl {model.desired_kl:g}, lr {model.adaptive_lr:.2e} "
+                                    f"in [{model.lr_min:g}, {model.lr_max:g}]"
+                                    + (f", LCP smoothness {model.lcp_lambda:g}" if model.lcp_lambda else '')
+                                    + (f" on {model.lcp_batch} samples/minibatch"
+                                       if model.lcp_lambda and model.lcp_batch else '')
+                                    + ")" if algo == 'ppo_adaptive_kl' else ''))
     unit = (standing.get('training_scenarios') or {}).get('mix_unit', 'steps')
     print(f"  Training scenarios: {mix or 'none (env as configured)'}"
           f"{f'  (weights = shares of training {unit})' if mix else ''}"
           f"{'  [adaptive]' if floor is not None else ''}")
     print(f"  Robustness eval: {'every ' + f'{eval_every:,}' + ' steps' if eval_every else 'off'}")
+    print(f"  Early stop: {'off' if early_stop['mode'] == 'off' or not eval_every else early_stop['mode']}"
+          + ('' if early_stop['mode'] == 'off' or not eval_every else
+             f" (best must beat the start by {early_stop['k_se']:g} paired SE after "
+             f"{int(early_stop['after']):,} steps)"))
     print(f"  W&B: {'off' if wb is None else wb.url or wb.settings.mode}")
     print(f"{'='*60}\n")
 
@@ -611,6 +666,10 @@ def main():
         save_where_it_got_to('crashed', 'Training crashed')
         raise
 
+    stopped = next((c.stopped_early for c in callbacks
+                    if isinstance(c, RobustnessEvalCallback) and c.stopped_early), None)
+    if stopped:
+        print(f"\nStopped early at {stopped['step']:,} steps (plateau; {run.root / 'early_stop.json'})")
     # Save final model + vecnorm: the run's own copy, then the legacy paths
     run.final.mkdir(exist_ok=True)
     model.save(str(run.final / 'model.zip'))
