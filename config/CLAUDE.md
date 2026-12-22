@@ -9,6 +9,9 @@
 | `training_config.yaml` | Base config — defaults for `standing`, `walking`, `maze` |
 | `variants/03_yaw.yaml` | Stage 3 override: add yaw control to a walker |
 | `variants/04_omni_sustained.yaml` | Stage 4 override: omnidirectional + sustained turning |
+| `real_humanoid_stand.yaml` | Real robot: base for every file in `experiments/` |
+| `real_humanoid_config.yaml` | Real robot: the first full config (smoke test, jitter tool) |
+| `archive/` | Superseded `real_humanoid_*` configs — see its README |
 | `variants/archive/` | Research history — see its README, do not use for new training |
 | `camera/tags.yaml` | Camera ground truth: AprilTag id -> link, size, mount face; joint pairs vs encoders (`scripts/camera/`) |
 | `camera/<phone>.yaml` | Phone intrinsics from `scripts/camera/calibrate_camera.py`, one per phone + video mode |
