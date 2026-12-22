@@ -1,5 +1,17 @@
 # scripts/ — Entry Points
 
+| Where | What |
+|-------|------|
+| `scripts/*.py` | Current entry points: train, score, compare, film, run the robot |
+| `deploy/` | Runs on the Pi (synced by `robot_run.py`), plus calibration and servo tools |
+| `debug/` | Diagnose a hardware log, a model or a training run |
+| `camera/` | AprilTag ground truth from a phone video |
+| `model/` | Build, check and view the robot's MJCF |
+| `nav/` | Humanoid-v5 maze navigation: train, evaluate, adapt models |
+| `turning/` | Waist-twist (torso vs pelvis heading) turning study |
+
+Run everything from the repo root.
+
 ## Training Scripts
 
 ### `train_standing.py`
@@ -54,6 +66,10 @@ python scripts/eval_standing.py --hold-pose straight --config config/real_humano
 python scripts/compare_models.py                             # ranked, paired vs the best no-feedback pose
 python scripts/compare_models.py --run-history runs/<name>   # one run over time
 ```
+
+Smoothness is printed under the table (`smoothness: quiet ... rad/s, ..% of power above 3 Hz;
+under pushes ...`): compare it next to the push family, because a smoother policy can also be a
+slower one to catch a push.
 
 `eval_standing.py` runs the `src/robustness` suite (~1 min, 11 workers) and records JSON to
 `models/standing/evals/` + a row in `models/standing/robustness.csv`. `compare_models.py` only
@@ -129,7 +145,7 @@ Adds `CommandStatsProtectorCallback` (re-pins command stats every 10k steps) and
 Expands a saved walking model from 1493 obs dims (9-dim command block) to 1495 (11-dim) by inserting `yaw_actual` and `err_yaw` into the command block. Operates on both the policy weights (zero-initialized new columns) and the VecNormalize stats (identity stats for new dims).
 
 ```bash
-python scripts/expand_obs_dims.py \
+python scripts/nav/expand_obs_dims.py \
     --model models/walking/final/final_walking_model.zip \
     --vecnorm models/walking/final/vecnorm_walking.pkl \
     --output-model models/walking/final/expanded_walking_model.zip \

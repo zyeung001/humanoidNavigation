@@ -362,16 +362,17 @@ class StandingEnv(gym.Wrapper):
         # shifts every qpos index after it, and qpos[7:7+nu] would then silently return a
         # different set of joints -- the policy reading one joint while commanding another,
         # with nothing to notice it. On a rigid model this resolves to exactly the old
-        # slice, which is asserted below.
+        # slice, which is asserted below. (Not on the stock Humanoid-v5, whose
+        # first two actuators are swapped relative to its joints: the lookup handles that.)
         self._jnt_of_act = m_unwrapped.actuator_trnid[:, 0]
         self.act_qposadr = m_unwrapped.jnt_qposadr[self._jnt_of_act]
         self.act_dofadr = m_unwrapped.jnt_dofadr[self._jnt_of_act]
         n_passive = int(m_unwrapped.njnt - 1 - self.n_joints)
-        if n_passive == 0:
+        if n_passive == 0 and self.model_spec is not None:
             assert np.array_equal(self.act_qposadr, np.arange(7, 7 + self.n_joints)), \
                 "actuated joints are not the contiguous block they used to be"
             assert np.array_equal(self.act_dofadr, np.arange(6, 6 + self.n_joints))
-        else:
+        elif n_passive:
             print(f"  Model has {n_passive} passive joint(s); indexing actuated joints "
                   f"via actuator transmission (qpos {list(self.act_qposadr)})")
 
