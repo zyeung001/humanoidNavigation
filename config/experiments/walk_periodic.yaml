@@ -22,7 +22,12 @@
 #     only shifted weight; its one lift came with a fall.
 #   * reward, 16 randomised episodes: standing still 0.76 per step, ended by missed swings after 4.4 s;
 #     exploration noise at the starting std (0.15 rad) 0.43 per step, 4/16 falls. Both > 0, so
-#     falling early never pays. The terms' own arithmetic for a clean step is ~4.5 per step
+#     falling early never pays.
+#   * the way off standing still is uphill, under this reward and box: the best open-loop rhythm two
+#     searches found earns 187-190 over 5 s against 145 for standing, by shifting weight (swing load
+#     cost -0.59 -> -0.36..-0.40). Neither lifts a foot: from there to a lift is NOT shown.
+#   * a 400k-step trial learned to fall less (29% -> 5% of episodes) and did not step.
+#     The terms' own arithmetic for a clean step is ~4.5 per step
 #     (tests/test_periodic_walking_env.py checks that every stage towards it pays more).
 #
 # Base = flex_plant_v3: KL-adaptive PPO, privileged critic, knee law + gyro deadband under the policy.

@@ -13,8 +13,8 @@ sliding feet). At a 0.7 s cycle the COM never has to get over the foot: a pendul
 can add and the open-loop search could not. It is a gamble: servo lag is ~0.1 s of a 0.35 s step.
 
 WHAT THE BODY ALLOWS (measured 12/22, real command chain, real servo limits):
-  * pelvis level, one leg cycled at 0.7 s: the sole's lowest corner rises 0.2 cm at best, and a
-    bigger knee bend LOWERS it (no ankle, so the toe tips down as the shin does);
+  * pelvis level, one leg cycled at 0.7 s: the sole's lowest corner rises 0.6 cm at best
+    (knee ~0.35 rad), and a bigger knee bend LOWERS it (no ankle: the toe tips down with the shin);
   * with hip flexion = knee flexion (foot flat) the lift is 1 cm level, 2 cm at 2 deg of pelvis
     roll, 3 cm at 4 deg. So pelvis roll is free up to a few degrees, not zero;
   * the old +-0.2 rad residual box cannot lift a foot at all: the legs need ~0.35 (hip), 0.45 (knee);

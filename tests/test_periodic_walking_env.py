@@ -162,5 +162,7 @@ def test_sway_and_bob_ignore_drift():
     rec["sole_z_R"] = np.where((t % 0.7) < 0.28, 0.015, 0.0)
     g = gait_metrics(rec, 0.7, 0.025)
     assert g["sway_cm"] == pytest.approx(4.0, abs=0.3) and g["bob_cm"] == pytest.approx(0.0, abs=1e-6)
+    slow = gait_metrics({**rec, "com_y": 0.05 * np.sin(2 * np.pi * t / 2.0)}, 0.7, 0.025)
+    assert slow["sway_cm"] > 9.0                              # a slow hip sway must not be averaged away
     assert g["air_R_pct"] == pytest.approx(40, abs=3) and g["air_L_pct"] == 0.0
     assert np.isnan(gait_metrics({k: v[:10] for k, v in rec.items()}, 0.7, 0.025)["sway_cm"])

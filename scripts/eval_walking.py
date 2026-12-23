@@ -14,7 +14,7 @@ Torso: the p95 body roll/pitch rate and the waist roll/pitch swing (p5-p95) whil
 (the last 1 s before a fall left out). Sliding: how far the soles move while ON the floor per 30 s,
 forward (x) and sideways (y), both feet summed -- walk_march's feet scrubbed ~75 cm sideways (11/18).
 -- v4 @50M walked by swinging the waist ~60 deg, which survival and steps did not show (11/17).
-Gait (12/22), p5-p95 about the mean of one gait cycle: sway (COM side to side), bob (COM up and
+Gait (12/22), p5-p95 about a mean of whole gait cycles (3 s or more): sway (COM side to side), bob (COM up and
 down), pelvis roll swing; and per foot the share of time its whole sole is off the floor, how high
 it gets, and for a periodic gait the share of its scheduled swings that really lifted.
 
@@ -76,25 +76,27 @@ def run_episodes(cfg, policy, seeds, seconds):
         x0 = float(d.subtree_com[0][0])
         fell = None
         rec = {k: [] for k in REC}
-        slide = np.zeros(2)
+        slide, swings = np.zeros(2), []
         steps = int(round(seconds / env._control_dt))
         for k in range(steps):
             obs, _, term, trunc, info = env.step(policy(obs))
             if env.gait_time_s >= 0.0:
                 for name, key in REC.items():
                     rec[name].append(info[key])
+                swings.append([info.get(f"walk_{w}_{f}", 0) for w in ("lifted", "swings") for f in "RL"])
                 slide += (info["walk_slide_x_m"], info["walk_slide_y_m"])
             if term:
                 fell = (k + 1) * env._control_dt
                 tail = int(round(1.0 / env._control_dt))     # the fall itself is not the gait
                 rec = {name: v[:-tail] for name, v in rec.items()}
+                swings = swings[:-tail]                      # a foot thrown up by a fall is not a step
                 break
             if trunc:
                 break
         t_up = fell if fell is not None else seconds
         dx = float(d.subtree_com[0][0]) - x0
-        lifted = {f"lifted_{f}_pct": 100.0 * info[f"walk_lifted_{f}"] / info[f"walk_swings_{f}"]
-                  for f in "RL" if info.get(f"walk_swings_{f}")}
+        up_n, sw_n = np.split(np.asarray(swings[-1] if swings else [0] * 4), 2)
+        lifted = {f"lifted_{f}_pct": 100.0 * float(up_n[i]) / float(sw_n[i]) for i, f in enumerate("RL") if sw_n[i]}
         out.append(dict(seed=s, fell_s=fell, dx_m=dx, speed_mps=dx / max(t_up, 1e-6),
                         steps_R=int(info.get("walk_steps_R", 0)), steps_L=int(info.get("walk_steps_L", 0)),
                         rear_progress_m=float(info.get("walk_rear_progress_m", 0.0)),

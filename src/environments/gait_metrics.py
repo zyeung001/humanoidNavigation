@@ -3,11 +3,13 @@
 video (the user rejected three gaits that stayed up on ~105 of 120 episodes)."""
 import numpy as np
 
+MEAN_S = 3.0           # sway and bob are about a mean of whole gait cycles, at least this long:
+                       # about a 0.7 s mean, a slow 10 cm hip sway would read as 2 cm
 AIR_M = 0.005          # a sole whose LOWEST corner is this high is off the floor
 
 
 def about_running_mean(x, window: int) -> np.ndarray:
-    """x minus its centred mean over `window` samples (one gait cycle), so walking off to the side
+    """x minus its centred mean over `window` samples, so walking off to the side
     or settling lower is not read as sway or bob. Empty when x is shorter than two windows."""
     x = np.asarray(x, dtype=np.float64)
     n = max(int(window) | 1, 3)                      # odd, so the mean is centred
@@ -24,7 +26,7 @@ def swing_range(x) -> float:
 def gait_metrics(rec: dict, period_s: float, dt: float) -> dict:
     """rec: per-step lists com_y, com_z, roll, waist_roll, waist_pitch, torso_rate, sole_z_R, sole_z_L while the
     gait runs. NaN where the episode was too short to say."""
-    n = int(round(period_s / dt))
+    n = int(round(np.ceil(MEAN_S / period_s) * period_s / dt))
     out = {"sway_cm": 100 * swing_range(about_running_mean(rec["com_y"], n)),
            "bob_cm": 100 * swing_range(about_running_mean(rec["com_z"], n)),
            "pelvis_roll_swing_deg": float(np.degrees(swing_range(rec["roll"]))),

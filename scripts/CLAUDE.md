@@ -93,8 +93,8 @@ python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2
   Torso columns (p95 body rate, waist roll/pitch swing) catch a gait that walks by swinging the
   upper body. `build_walk_reference.py --servo-limits` replays with the real servo limits.
 - **Judge a gait by its video plus sway / bob / slide / lifted, never by survival alone**: the user
-  rejected three gaits that stayed up on ~105 of 120. `sway_cm` and `bob_cm` are p5-p95 about the mean
-  of one gait cycle; `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
+  rejected three gaits that stayed up on ~105 of 120. `sway_cm` and `bob_cm` are p5-p95 about a
+  mean of whole gait cycles (3 s or more); `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
   Episodes run in `--workers` processes with the same results for any number; `--no-baseline` skips
   the zero-action half.
 - `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
