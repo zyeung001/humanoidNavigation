@@ -54,6 +54,16 @@ REC = {"com_y": "walk_com_y", "com_z": "walk_com_z", "roll": "walk_pelvis_roll",
        "sole_z_R": "walk_sole_z_R", "sole_z_L": "walk_sole_z_L"}
 
 
+def seeded_reset(env, seed):
+    """Start held-out episode `seed`, the same whatever ran before it. Twice, because a reset's first
+    forward pass still runs on the LAST episode's randomised plant, and that trace grew to 2 cm of
+    distance (12/22); the second one follows this episode's own plant."""
+    for _ in range(2):
+        np.random.seed(seed)
+        out = env.reset(seed=seed)
+    return out
+
+
 def run_episodes(cfg, policy, seeds, seconds):
     with contextlib.redirect_stdout(io.StringIO()):
         # Falls only: a missed step (the v2 training termination) is read from the steps column,
@@ -61,8 +71,7 @@ def run_episodes(cfg, policy, seeds, seconds):
         env = make_real_walking_env(config=dict(cfg, debug_print_every=0, walk_missed_step_terminate=False))
     out = []
     for s in seeds:
-        np.random.seed(s)
-        obs, info = env.reset(seed=s)
+        obs, info = seeded_reset(env, s)
         d = env.env.unwrapped.data
         x0 = float(d.subtree_com[0][0])
         fell = None

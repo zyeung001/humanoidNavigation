@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from eval_walking import REC, _load_policy  # noqa: E402
+from eval_walking import REC, _load_policy, seeded_reset  # noqa: E402
 from src.environments.gait_metrics import AIR_M, gait_metrics  # noqa: E402
 from src.environments.real_walking_env import make_real_walking_env  # noqa: E402
 
@@ -73,7 +73,7 @@ def main():
     p.add_argument("--friction", type=float, default=0.8)
     p.add_argument("--seed", type=int, default=777000, help="777000+i is eval_walking.py's episode i")
     p.add_argument("--seconds", type=float, default=15.0)
-    p.add_argument("--fps", type=int, default=40, help="40 = every control step, real time")
+    p.add_argument("--fps", type=int, default=20, help="up to 40 (every control step); always real time")
     p.add_argument("--out")
     a = p.parse_args()
 
@@ -96,8 +96,7 @@ def main():
     with contextlib.redirect_stdout(io.StringIO()):
         env = make_real_walking_env(config=dict(cfg, debug_print_every=0, walk_missed_step_terminate=False,
                                                 walk_friction_range=[a.friction, a.friction]))
-    np.random.seed(a.seed)
-    obs, info = env.reset(seed=a.seed)
+    obs, info = seeded_reset(env, a.seed)
     m, d, dt = env.env.unwrapped.model, env.env.unwrapped.data, env._control_dt
     m.vis.global_.offwidth, m.vis.global_.offheight = max(W, m.vis.global_.offwidth), max(H, m.vis.global_.offheight)
     every = max(1, int(round(1.0 / (a.fps * dt))))

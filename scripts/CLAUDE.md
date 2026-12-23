@@ -92,6 +92,14 @@ python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2
   policy that slides instead of stepping. `--friction 0.3 0.5 0.8 1.2 1.5` repeats it per floor.
   Torso columns (p95 body rate, waist roll/pitch swing) catch a gait that walks by swinging the
   upper body. `build_walk_reference.py --servo-limits` replays with the real servo limits.
+- **Judge a gait by its video plus sway / bob / slide / lifted, never by survival alone**: the user
+  rejected three gaits that stayed up on ~105 of 120. `sway_cm` and `bob_cm` are p5-p95 about the mean
+  of one gait cycle; `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
+  Episodes run in `--workers` processes with the same results for any number; `--no-baseline` skips
+  the zero-action half.
+- `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
+  real time, side view + a front view that does not follow sway or bob, with a strip of scheduled
+  vs real foot lift. `validation_video.py` cannot film walking (it builds the standing env).
 - `build_walk_reference.py`: joins step command sequences into one cycle, then replays it open-loop
   in the suite's `quiet` env, after a 3 s settle on the standing pose, to record the sole heights
   and advance. It refuses to save a cycle that falls.
