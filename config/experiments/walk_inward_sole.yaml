@@ -24,8 +24,12 @@
 # tried moved the knee.
 #
 # THE REWARD WAS CHECKED FIRST (discounted return, 16 random episodes): this motion 55, the same with half its
-# waist lean (hardly lifts) 41, with starting exploration noise 33, standing still 25. With walk_periodic's
-# weights those were 76 / 76 / 41 / 70: training would have been paid to stop lifting.
+# waist lean (hardly lifts) 41, with starting exploration noise 33, standing still 25. A first draft (alive
+# 1.5, clearance 2, waist_rate 1) gave 76 / 76 / 41 / 70: training would have been paid to stop lifting.
+#
+# TRIAL, 800k steps: reward per step 0.17 -> 0.54, KL 0.008-0.016. Against the motion alone at mu 0.8 / 1.5: right
+# foot lifts 22 -> 40% / 27 -> 64% of swings, left 52 -> 52% / 72 -> 70%; still up 8 -> 4 / 17 -> 15 of 24, waist
+# roll unchanged at ~28 deg. So it learns to lift first; staying up and a level torso are not shown yet.
 #
 #   python scripts/train_standing.py --config config/experiments/walk_inward_sole.yaml --wandb online
 #   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --friction 0.3 0.5 0.8 1.2 1.5
