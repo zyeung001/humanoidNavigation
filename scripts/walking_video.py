@@ -4,7 +4,7 @@
 The user judges gaits on video: every gait so far kept its balance and was rejected for how it
 looked (torso throws, sliding feet, sway, bobbing). The FRONT camera does not follow the robot
 sideways or up and down, so sway and bob are visible against the frame; the SIDE camera follows
-it forward over a checkered floor, so a sliding foot shows. Under them, a strip per foot: the
+it forward over a 10 cm floor grid, so a sliding foot shows. Under them, a strip per foot: the
 scheduled swing (grey) and when the whole sole was really off the floor (green).
 
   python scripts/walking_video.py --run runs/<name>                              # final/
@@ -47,6 +47,23 @@ def cameras(com):
         c.lookat[:] = (com[0], com[1], 0.36)
         cams.append(c)
     return cams
+
+
+def draw_grid(scene, x0, y0, half=0.8, step=0.1):
+    """Lines on the floor every 10 cm (every 50 cm darker), fixed in the world."""
+    import mujoco
+    for axis, c in ((0, x0), (1, y0)):
+        for i in range(int(np.ceil((c - half) / step)), int((c + half) / step) + 1):
+            if scene.ngeom >= scene.maxgeom:
+                return
+            pos = np.array([x0, y0, 0.0003])
+            pos[axis] = i * step
+            size = np.array([half, half, 0.0002])
+            size[axis] = 0.002 if i % 5 == 0 else 0.001
+            shade = 0.25 if i % 5 == 0 else 0.5
+            mujoco.mjv_initGeom(scene.geoms[scene.ngeom], mujoco.mjtGeom.mjGEOM_BOX, size, pos,
+                                np.eye(3).ravel(), np.array([shade, shade, shade, 1.0], np.float32))
+            scene.ngeom += 1
 
 
 def draw_strip(img, sched, air, dt):
@@ -122,6 +139,7 @@ def main():
                 for i, c in enumerate(cams):
                     c.lookat[0] = float(d.subtree_com[1][0])           # forward only: sway and bob stay visible
                     renderer.update_scene(d, camera=c)
+                    draw_grid(renderer.scene, c.lookat[0], cams[0].lookat[1])
                     img[:H, i * W:(i + 1) * W] = renderer.render()
                 _text(img, f"{label}   friction {a.friction:g}   {(k + 1) * dt:4.1f} s   "
                            f"{100 * (float(d.subtree_com[1][0]) - x0):+.0f} cm" + ("   FELL" if fell is not None else ""),
@@ -135,7 +153,7 @@ def main():
         tail = int(round(1.0 / dt))
         rec = {k: v[:-tail] for k, v in rec.items()}
     print(json.dumps({"fell_s": None if fell is None else round((fell + 1) * dt, 2),
-                      **{k: round(v, 1) for k, v in gait_metrics(rec, env.ref.period, dt).items()}}))
+                      **{k: round(v, 1) if np.isfinite(v) else None for k, v in gait_metrics(rec, env.ref.period, dt).items()}}))
     print(path)
 
 
