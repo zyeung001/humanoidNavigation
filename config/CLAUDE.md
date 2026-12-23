@@ -64,7 +64,11 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
   (`clip_to_servo_limits`), torso-rate penalties, from scratch.
 - `walk_periodic` = walking with no reference motion (`walk_gait: periodic`): a 0.7 s clock and a reward for the
   contact pattern, after the user rejected every reference gait on video. From scratch, on flex_plant_v3's
-  PPO; its header has the stop-early rule and the gait numbers it must reach.
+  PPO; its header has the stop-early rule and the gait numbers it must reach. 60M steps (12/22) never
+  lifted a foot: with centred soles a one-foot stance lasts 0.4 s.
+- `walk_inward_sole` = `walk_periodic` around a found stepping motion, on
+  `models/humanoid_real_v2_soleplate_inward_flex.xml`: the same soles 31 mm further inward. **The robot is
+  not built like that**, so nothing trained on it may be deployed until its soles are moved.
 - `clip_to_servo_limits: true` clips every command to `joint_servo_map.yaml` servo_limit, as the
   robot's deploy map does (src/environments/servo_limits.py). Use it for anything that moves far
   from the stance.

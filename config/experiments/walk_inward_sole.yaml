@@ -1,0 +1,55 @@
+# Walking on the SAME 160 x 80 mm soles, mounted 31 mm further inward.
+#
+# WHY (12/23/2026). walk_periodic-1222-1856 (60M, centred soles) learned to shift its weight and never
+# lifted a foot (3% / 1% of swings). The body explains it: there is no ankle, so a leaning leg tips its
+# flat sole onto an edge, and the COM is 41 mm outside the inner edge of either centred sole.
+# Best held one-foot pose, 12 random plants, median time up (3 s test, waist roll <= 3 deg):
+#     soles centred (the robot today)      R foot 0.4 s   L foot 0.4 s
+#     soles 31 mm inward (this file)       R foot 3.0 s   L foot 3.0 s   (9 and 10 of 12 last the 3 s)
+# Cost: standing, a sideways shove it survives drops from 0.6 to 0.4 m/s; the feet are 20 mm apart.
+# THE ROBOT IS NOT BUILT LIKE THIS: a policy from here must not run on the centred soles.
+#
+# THE MOTION UNDER THE POLICY (config/gaits/inward_step_v1.npz). Found 12/23 by a search over
+# motions through the two one-foot poses, on the knee law, with no feedback of its own. With no policy, in
+# this env (24 episodes of 30 s per floor, mu 0.3 / 0.5 / 0.8 / 1.2 / 1.5): up 2 / 7 / 8 / 13 / 17; the right foot lifts in
+# 14-33% of its swings and the left in 46-72% (walk_periodic after 60M: 3% and 1%). What is wrong with it,
+# for training to fix: it falls, it slides (slide_y 91-161 cm per 30 s) and it swings the waist roll ~28 deg. Searches
+# told to use 8-17 deg fell more and lifted less, so a level torso is NOT shown to be possible.
+#
+# HOW IT TRAINS. The clock, swing windows and reward of walk_periodic; the action box is centred on the
+# motion above instead of the standing pose, so an untrained policy already steps and training has to
+# keep it up, lift higher and slide less. New: the feet touching each other is charged, and a sole
+# propped on the other foot does not count as lifted (a search cheated that way). Saturation costs
+# 6x more: the last run sat with its knee commands 0.3 rad past the straight stop, where nothing it
+# tried moved the knee.
+#
+# THE REWARD WAS CHECKED FIRST (discounted return, 16 random episodes): this motion 55, the same with half its
+# waist lean (hardly lifts) 41, with starting exploration noise 33, standing still 25. With walk_periodic's
+# weights those were 76 / 76 / 41 / 70: training would have been paid to stop lifting.
+#
+#   python scripts/train_standing.py --config config/experiments/walk_inward_sole.yaml --wandb online
+#   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --friction 0.3 0.5 0.8 1.2 1.5
+#   python scripts/walking_video.py --run runs/<name> --which checkpoints/10000000
+#
+# STOP IT EARLY at 10M steps if either foot lifts in under half of its swings, if it does not beat the
+# motion alone (the "reference alone" row of the eval), or if the video shows sliding.
+# SUCCESS, on the five floors AND on video: both feet lift in >= 80% of swings; sway <= 5 cm; bob <= 1.5 cm;
+# pelvis roll swing <= 8 deg; waist roll swing <= 8 deg; slide_y <= 30 cm per 30 s; feet touching < 1%;
+# up >= 90/120.
+experiment:
+  name: walk_inward_sole
+  base: config/experiments/walk_periodic.yaml
+  description: Periodic-gait RL around a found stepping motion, on the same soles mounted 31 mm inward (sim only, not built).
+  hypothesis: With the COM close to each sole's inner edge a one-foot stance lasts seconds instead of 0.4 s, so both feet can lift without a torso throw.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, servo-limits, inward-sole]
+overrides:
+  standing:
+    xml_file: models/humanoid_real_v2_soleplate_inward_flex.xml
+    walk_reference: config/gaits/inward_step_v1.npz
+    walk_period_s: 1.6                   # 1.2 s only shuffled in the search; 1.6 s lifts both feet
+    walk_missed_swings: 3                # 4.8 s
+    walk_periodic: {alive: 1.0, clearance: 6.0, clearance_m: 0.01, sway: 0.1, waist_rate: 0.4, saturation: 3.0}
+    # around the motion, not the stand: enough to cancel its waist roll, not to throw the torso
+    #               R_roll yaw   pitch knee  L_roll yaw   pitch knee  W_roll W_pitch W_yaw  arms x6
+    residual_clamp: [0.25, 0.15, 0.25, 0.35, 0.25, 0.15, 0.25, 0.35, 0.2, 0.08, 0.1, 0.2, 0.1, 0.2, 0.2, 0.1, 0.2]
+    policy_kwargs: {log_std_init: -2.8}  # 0.06 rad: corrections to a gait that already steps
