@@ -1,0 +1,81 @@
+# Walking from a phase clock, with NO reference motion (periodic-gait RL, arxiv 2011.01387).
+#
+# WHY (12/22/2026). The user rejected every reference gait on video: torso throws (v4), sideways foot
+# scrub (walk_march), hip sway and bobbing (walk_march_noslip). They all lean slowly over the stance
+# foot, because the open-loop search found nothing faster. At a 0.7 s cycle the weight only has to
+# shift ~+-2 cm, but that needs feedback every step: a job for RL. THIS IS A GAMBLE (below).
+#
+# HOW (src/environments/periodic_walking_env.py). The clock gives each foot a 0.28 s swing window per
+# cycle. Rewarded: unloading the foot in its window, lifting it (up to 1.5 cm), landing it ahead,
+# and forward speed (6 cm/s asked), which counts only as far as BOTH feet lifted. Charged: load in
+# swing, a foot up outside its window, pelvis roll > 3 deg, COM sway > 2.5 cm, bob > 5 mm, loaded
+# foot slip, torso and waist rate. An episode ends after 6 swings in a row without a lift, so
+# standing still is not a safe place to stay.
+#
+# MEASURED before training (real command chain and servo limits):
+#   * box: hip pitch +-0.35, knee +-0.45, hip roll +-0.4. The old +-0.2 cannot lift a foot. Waist roll
+#     +-0.15 is a ceiling, not a target: its motion is charged.
+#   * command EMA stays 0.3 (0.5 and 0.7 lifted no higher), so deploy needs no change for it.
+#   * a search over open-loop 0.7 s rhythms (scoring lift only, wide box): both feet reach 0.8-1.0 cm
+#     while the robot is still up, then it falls. So the feet CAN leave the floor at this tempo and
+#     keeping it up is the open question. Inside this file's box the same small search mostly
+#     only shifted weight; its one lift came with a fall.
+#   * reward, 16 randomised episodes: standing still 0.76 per step, ended by missed swings after 4.4 s;
+#     exploration noise at the starting std (0.15 rad) 0.43 per step, 4/16 falls. Both > 0, so
+#     falling early never pays.
+#   * the way off standing still is uphill, under this reward and box: the best open-loop rhythm two
+#     searches found earns 187-190 over 5 s against 145 for standing, by shifting weight (swing load
+#     cost -0.59 -> -0.36..-0.40). Neither lifts a foot: from there to a lift is NOT shown.
+#   * a 400k-step trial learned to fall less (29% -> 5% of episodes) and did not step.
+#     The terms' own arithmetic for a clean step is ~4.5 per step
+#     (tests/test_periodic_walking_env.py checks that every stage towards it pays more).
+#
+# Base = flex_plant_v3: KL-adaptive PPO, privileged critic, knee law + gyro deadband under the policy.
+# Its 0.05 rad exploration std was for corrections; finding steps needs more (0.15, at most 0.3).
+# No critic warm-up: there is no trained actor to protect.
+#
+#   python scripts/train_standing.py --config config/experiments/walk_periodic.yaml --wandb online
+#   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --friction 0.3 0.5 0.8 1.2 1.5
+#   python scripts/walking_video.py --run runs/<name> --which checkpoints/10000000
+#
+# STOP IT EARLY: at 10M steps, if lifted_R_pct or lifted_L_pct is under 20 or the video shows it
+# standing or shuffling, end the run; more steps rarely fix a reward that is not being climbed.
+# SUCCESS, on the five floors AND on video (walk_march_noslip at mu 0.8 in brackets):
+#   both feet lift in >= 80% of their swings (left foot: never); sway <= 5 cm (9.9);
+#   pelvis roll swing <= 8 deg (2.8) and bob <= 1.5 cm (0.3): a real step costs a little of both;
+#   slide_y <= 30 cm per 30 s (91); waist roll swing <= 8 deg (10); up >= 90/120 (102).
+experiment:
+  name: walk_periodic
+  base: config/experiments/flex_plant_v3.yaml
+  description: Periodic-gait RL, no reference motion. 0.7 s phase clock, per-foot swing/stance reward, forward speed, costs on sway, bob, pelvis roll and foot slip.
+  hypothesis: At a 0.7 s cycle the weight shift is ~2 cm, so closed-loop RL can find the quick small-sway steps that the open-loop gait search could not.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, servo-limits]
+overrides:
+  standing:
+    env_kind: real_walking
+    walk_gait: periodic
+    walk_period_s: 0.7
+    walk_swing_frac: 0.4
+    walk_stand_s: [0.3, 1.0]
+    walk_step_clear_m: 0.01
+    walk_missed_step_terminate: true
+    walk_missed_swings: 6
+    walk_friction_range: [0.3, 1.5]
+    clip_to_servo_limits: true
+    #               R_roll yaw  pitch knee  L_roll yaw pitch knee  W_roll W_pitch W_yaw  arms x6
+    residual_clamp: [0.4, 0.15, 0.35, 0.45, 0.4, 0.15, 0.35, 0.45, 0.15, 0.08, 0.1, 0.2, 0.1, 0.2, 0.2, 0.1, 0.2]
+    max_episode_steps: 1200
+    push_enabled: false
+    training_scenarios:
+      mix: {as_configured: 0.7, wide_start: 0.0, torso_pushes: 0.0, big_kicks: 0.0,
+            sensor_faults: 0.15, slow_plant: 0.15}
+    validation_video: {enabled: false}
+    total_timesteps: 60000000
+    checkpoint_every: 2500000
+    gamma: 0.99
+    critic_warmup: null
+    policy_kwargs: {log_std_init: -1.9}
+    log_std_max: -1.2
+    log_std_min: -3.5
+    ent_coef: 0.002
+    final_ent_coef: 0.001
