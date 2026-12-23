@@ -166,7 +166,7 @@ class RealWalkingEnv(StandingEnv):
         cfg = self.cfg
         if not np.any(self.residual_clamp > 0.0):
             raise ValueError("real_walking needs residual_clamp > 0: the policy acts around q_ref")
-        self.ref = GaitReference.load(cfg["walk_reference"])
+        self.ref = self._load_reference(cfg)
         if self.ref.q.shape[1] != self.env.action_space.shape[0]:
             raise ValueError(f"reference has {self.ref.q.shape[1]} joints, the robot "
                              f"{self.env.action_space.shape[0]}")
@@ -249,14 +249,23 @@ class RealWalkingEnv(StandingEnv):
         self._speed_ema = 0.0
         self._yaw0 = 0.0
         self._foot_geoms = None
+        # The reward counts the gait as running this long after the clock starts: the joints trail
+        # the reference by walk_track_lag_s.
+        self._gait_lag_s = self.walk_track_lag_s
 
+        # The clock goes after the ACTOR's obs and before the privileged block (if any): the actor
+        # reads only the first actor_obs_dim entries, so appended last it would never see it.
         base_dim = int(self.observation_space.shape[0])
         self.walking_obs_dim = base_dim + PHASE_DIM
+        self.actor_obs_dim = self.frozen_obs_dim + PHASE_DIM
         self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
                                      dtype=np.float32)
-        print(f"  RealWalkingEnv: reference {cfg['walk_reference']} (period {self.ref.period:.2f} s, "
+        print(f"  RealWalkingEnv: reference {cfg.get('walk_reference', 'none')} (period {self.ref.period:.2f} s, "
               f"{100 * self.ref.advance:.1f} cm/cycle = {100 * self.ref.speed:.1f} cm/s); "
               f"obs {base_dim} + phase {PHASE_DIM} = {self.walking_obs_dim}")
+
+    def _load_reference(self, cfg) -> GaitReference:
+        return GaitReference.load(cfg["walk_reference"])
 
     # ----- time and phase -----
     @property
@@ -275,9 +284,13 @@ class RealWalkingEnv(StandingEnv):
         q, z = self.ref(gait_time_s)
         return q, z, 1.0
 
+    def phase(self, gait_time_s: float) -> float:
+        """Position in the cycle, 0..1 (held at its start during the opening stand)."""
+        return (max(gait_time_s, 0.0) % self.ref.period) / self.ref.period
+
     def phase_features(self) -> np.ndarray:
         g = self.gait_time_s
-        ph = 2.0 * np.pi * (max(g, 0.0) % self.ref.period) / self.ref.period
+        ph = 2.0 * np.pi * self.phase(g)
         return np.array([np.sin(ph), np.cos(ph), 1.0 if g >= 0.0 else 0.0], dtype=np.float32)
 
     # ----- geometry the reward reads -----
@@ -306,8 +319,8 @@ class RealWalkingEnv(StandingEnv):
 
     # ----- obs -----
     def _process_observation(self, obs: np.ndarray) -> np.ndarray:
-        base = super()._process_observation(obs)
-        return np.concatenate([base, self.phase_features()]).astype(np.float32)
+        base, n = super()._process_observation(obs), self.frozen_obs_dim
+        return np.concatenate([base[:n], self.phase_features(), base[n:]]).astype(np.float32)
 
     # ----- step / reset -----
     def reset(self, seed: Optional[int] = None):
@@ -334,7 +347,8 @@ class RealWalkingEnv(StandingEnv):
         self._progress_credit = 0.0
         # Recompute the first obs: its phase dims were built before this episode's stand length.
         obs, info = out
-        return np.concatenate([obs[:-PHASE_DIM], self.phase_features()]).astype(np.float32), info
+        obs[self.frozen_obs_dim:self.frozen_obs_dim + PHASE_DIM] = self.phase_features()
+        return obs, info
 
     def step(self, action):
         # As in standing, residual_baseline_rand moves the box, not the command: zero action
@@ -350,84 +364,112 @@ class RealWalkingEnv(StandingEnv):
         return self.reference(self.gait_time_s)[0].astype(np.float32)
 
     # ----- reward -----
-    def _compute_task_reward(self, obs, base_reward, info, action):
+    def fall_cause(self, height, upright_cos):
+        """Why the robot counts as fallen, or None."""
+        return ("height_low" if height < 0.75 else "tilt" if upright_cos < 0.5 else
+                "height_high" if height > 2.0 else None)
+
+    def measure_gait(self) -> dict:
+        """What the soles, steps and torso did this control step. Call once per step: it advances
+        the step tracker, the rear-foot ratchet and the sole positions."""
         data = self.env.unwrapped.data
-        height = self._get_height()
-        upright_cos = -float(self._projected_gravity(data.qpos[3:7])[2])
-
-        q_lag, z_ref, on = self.reference(self.gait_time_s - self.walk_track_lag_s)
-        q = np.asarray(data.qpos[self.act_qposadr], dtype=np.float32)
-        pose_err = float(np.mean(np.square(q - q_lag)))
-        foot_err = float(np.sum(np.square(self.sole_heights() - z_ref)))   # the reference's soles
-
-        a = 1.0 - np.exp(-self._control_dt / max(self.speed_tau_s, 1e-6))
-        self._speed_ema += a * (float(data.qvel[0]) - self._speed_ema)
-        speed_err = self._speed_ema - on * self.ref.speed
-        # New ground under the rear foot, and steps landed (both paid only once the gait runs).
+        on = 1.0 if self.gait_time_s >= self._gait_lag_s else 0.0
         z, x = self.sole_heights(), self.sole_x()
         step_gain = self.steps.update(z, x)
         rear_gain = max(float(x.min()) - self._rear_best, 0.0)
         self._rear_best += rear_gain
         if on:
             self.rear_progress_m += rear_gain
-            if self.progress_max_speed is not None:
-                rear_gain, self._progress_credit = pay_progress(
-                    rear_gain, self._progress_credit, self.progress_max_speed * self._control_dt,
-                    self.ref.advance)
         else:
             step_gain[:] = 0.0
             self.steps.count[:] = 0
         if self._waist_dof is None:
             m = self.env.unwrapped.model
             self._waist_dof = [int(m.jnt_dofadr[m.actuator_trnid[a][0]]) for a in (8, 9)]
-        torso_rate2 = float(data.qvel[3] ** 2 + data.qvel[4] ** 2)
         xy = self.sole_xy()
         if self._sole_xy is None:
             self._sole_xy = xy
-        on_floor = z < self.slip_contact_m
-        moved = np.abs(xy - self._sole_xy) * on_floor[:, None]       # (foot, x/y), m this step
+        moved = np.abs(xy - self._sole_xy) * (z < self.slip_contact_m)[:, None]   # (foot, x/y), m
         self._sole_xy = xy
-        slip_speed = float(np.sum(np.linalg.norm(moved[:, self._slip_cols], axis=1))) / self._control_dt
-        waist_rate2 = float(np.sum(np.square(data.qvel[self._waist_dof])))
-        heading_err = float(np.arctan2(np.sin(self._yaw(data.qpos[3:7]) - self._yaw0),
-                                       np.cos(self._yaw(data.qpos[3:7]) - self._yaw0)))
+        quat = data.qpos[3:7]
+        grav = self._projected_gravity(quat)
+        dyaw = self._yaw(quat) - self._yaw0
+        return dict(on=on, z=z, step_gain=step_gain, rear_gain=rear_gain, moved=moved,
+                    height=self._get_height(), upright_cos=-float(grav[2]),
+                    roll=float(np.arctan2(-grav[1], -grav[2])),
+                    torso_rate2=float(data.qvel[3] ** 2 + data.qvel[4] ** 2),
+                    waist_rate2=float(np.sum(np.square(data.qvel[self._waist_dof]))),
+                    heading_err=float(np.arctan2(np.sin(dyaw), np.cos(dyaw))))
+
+    def gait_info(self, g: dict) -> dict:
+        """The per-step numbers eval_walking.py and walking_video.py judge a gait by."""
+        data = self.env.unwrapped.data
+        com = data.subtree_com[1]
+        return {"walk_heading_err": g["heading_err"], "upright_cos": g["upright_cos"], "height": g["height"],
+                "walk_steps_R": int(self.steps.count[0]), "walk_steps_L": int(self.steps.count[1]),
+                "walk_rear_progress_m": self.rear_progress_m,
+                "walk_torso_rate": float(np.sqrt(g["torso_rate2"])),
+                "walk_waist_roll": float(data.qpos[self.act_qposadr[8]]),
+                "walk_waist_pitch": float(data.qpos[self.act_qposadr[9]]),
+                "walk_slide_x_m": float(g["moved"][:, 0].sum()), "walk_slide_y_m": float(g["moved"][:, 1].sum()),
+                "walk_pelvis_roll": g["roll"], "walk_com_y": float(com[1]), "walk_com_z": float(com[2]),
+                "walk_sole_z_R": float(g["z"][0]), "walk_sole_z_L": float(g["z"][1])}
+
+    def _compute_task_reward(self, obs, base_reward, info, action):
+        data = self.env.unwrapped.data
+        q_lag, z_ref, _ = self.reference(self.gait_time_s - self.walk_track_lag_s)
+        q = np.asarray(data.qpos[self.act_qposadr], dtype=np.float32)
+        pose_err = float(np.mean(np.square(q - q_lag)))
+        g = self.measure_gait()
+        on = g["on"]
+        foot_err = float(np.sum(np.square(g["z"] - z_ref)))               # the reference's soles
+
+        a = 1.0 - np.exp(-self._control_dt / max(self.speed_tau_s, 1e-6))
+        self._speed_ema += a * (float(data.qvel[0]) - self._speed_ema)
+        speed_err = self._speed_ema - on * self.ref.speed
+        # New ground under the rear foot, and steps landed (both paid only once the gait runs).
+        rear_gain, step_gain = g["rear_gain"], g["step_gain"]
+        if on and self.progress_max_speed is not None:
+            rear_gain, self._progress_credit = pay_progress(
+                rear_gain, self._progress_credit, self.progress_max_speed * self._control_dt,
+                self.ref.advance)
+        slip_speed = float(np.sum(np.linalg.norm(g["moved"][:, self._slip_cols], axis=1))) / self._control_dt
 
         terms = {
             "pose": self.w_pose * np.exp(-self.k_pose * pose_err),
             "foot": self.w_foot * np.exp(-self.k_foot * foot_err),
             "speed": self.w_speed * np.exp(-self.k_speed * speed_err ** 2),
-            "upright": self.w_up * np.exp(-8.0 * (1.0 - upright_cos) ** 2),
+            "upright": self.w_up * np.exp(-8.0 * (1.0 - g["upright_cos"]) ** 2),
             "progress": on * self.w_progress * rear_gain / max(self.ref.advance, 1e-3),
             "step": self.w_step * float(np.minimum(step_gain / self.step_ref_m, 1.25).sum()),
-            "heading": -self.w_heading * heading_err ** 2,
-            "torso_rate": -self.w_torso_rate * torso_rate2,
-            "waist_rate": -self.w_waist_rate * waist_rate2,
+            "heading": -self.w_heading * g["heading_err"] ** 2,
+            "torso_rate": -self.w_torso_rate * g["torso_rate2"],
+            "waist_rate": -self.w_waist_rate * g["waist_rate2"],
             "slip": -self.w_slip * slip_speed,
             "alive": self.w_alive,
             "action_rate": -self.w_rate * float(np.sum(np.square(self._last_action_rate))),
         }
-        terminated = bool(height < 0.75 or height > 2.0 or upright_cos < 0.5)
-        missed = self.missed_step_terminate and any(
-            self.steps.count[i] < steps_due(self.gait_time_s, self.step_deadlines[i], self.ref.period)
-            for i in range(2))
-        if terminated or missed:
+        cause = self.fall_cause(g["height"], g["upright_cos"])
+        if cause is None and self.missed_step_terminate and any(
+                self.steps.count[i] < steps_due(self.gait_time_s, self.step_deadlines[i], self.ref.period)
+                for i in range(2)):
+            cause = "missed_step"
+        if cause is not None:
             terms["termination"] = -self.fall_penalty
-            self._termination_cause = ("height_low" if height < 0.75 else
-                                       "tilt" if upright_cos < 0.5 else
-                                       "height_high" if terminated else "missed_step")
-            terminated = True
+            self._termination_cause = cause
         self._last_reward_terms = {k: float(v) for k, v in terms.items()}
-        info.update({"walk_speed_ema": self._speed_ema, "walk_pose_err": pose_err,
-                     "walk_foot_err": foot_err, "walk_heading_err": heading_err,
-                     "upright_cos": upright_cos, "height": height,
-                     "walk_steps_R": int(self.steps.count[0]), "walk_steps_L": int(self.steps.count[1]),
-                     "walk_rear_progress_m": self.rear_progress_m,
-                     "walk_torso_rate": float(np.sqrt(torso_rate2)),
-                     "walk_waist_roll": float(data.qpos[self.act_qposadr[8]]),
-                     "walk_waist_pitch": float(data.qpos[self.act_qposadr[9]]),
-                     "walk_slide_x_m": float(moved[:, 0].sum()), "walk_slide_y_m": float(moved[:, 1].sum())})
-        return float(sum(terms.values())), terminated
+        info.update(self.gait_info(g))
+        info.update({"walk_speed_ema": self._speed_ema, "walk_pose_err": pose_err, "walk_foot_err": foot_err})
+        return float(sum(terms.values())), cause is not None
 
 
 def make_real_walking_env(render_mode=None, config=None):
+    """`walk_gait: periodic` -> a phase clock and no reference motion (periodic_walking_env.py);
+    default -> corrections around the `walk_reference` gait."""
+    gait = (config or {}).get("walk_gait", "reference")
+    if gait == "periodic":
+        from .periodic_walking_env import PeriodicWalkingEnv  # noqa: PLC0415 (it imports this module)
+        return PeriodicWalkingEnv(render_mode=render_mode, config=config)
+    if gait != "reference":
+        raise ValueError(f"walk_gait must be 'reference' or 'periodic', not {gait!r}")
     return RealWalkingEnv(render_mode=render_mode, config=config)

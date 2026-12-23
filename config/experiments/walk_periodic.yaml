@@ -1,0 +1,36 @@
+# placeholder header, replaced once the calibration table is measured
+experiment:
+  name: walk_periodic
+  base: config/experiments/flex_plant_v3.yaml
+  description: Periodic-gait RL, no reference motion. 0.7 s phase clock, per-foot swing/stance reward, forward speed, costs on sway, bob, pelvis roll and foot slip.
+  hypothesis: At a 0.7 s cycle the weight shift is ~2 cm, so closed-loop RL can find the quick small-sway steps that the open-loop gait search could not.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, servo-limits]
+overrides:
+  standing:
+    env_kind: real_walking
+    walk_gait: periodic
+    walk_period_s: 0.7
+    walk_swing_frac: 0.4
+    walk_stand_s: [0.3, 1.0]
+    walk_step_clear_m: 0.01
+    walk_missed_step_terminate: true
+    walk_missed_swings: 6
+    walk_friction_range: [0.3, 1.5]
+    clip_to_servo_limits: true
+    #               R_roll yaw  pitch knee  L_roll yaw pitch knee  W_roll W_pitch W_yaw  arms x6
+    residual_clamp: [0.4, 0.15, 0.35, 0.45, 0.4, 0.15, 0.35, 0.45, 0.15, 0.08, 0.1, 0.2, 0.1, 0.2, 0.2, 0.1, 0.2]
+    max_episode_steps: 1200
+    push_enabled: false
+    training_scenarios:
+      mix: {as_configured: 0.7, wide_start: 0.0, torso_pushes: 0.0, big_kicks: 0.0,
+            sensor_faults: 0.15, slow_plant: 0.15}
+    validation_video: {enabled: false}
+    total_timesteps: 60000000
+    checkpoint_every: 2500000
+    gamma: 0.99
+    critic_warmup: null
+    policy_kwargs: {log_std_init: -1.9}
+    log_std_max: -1.2
+    log_std_min: -3.5
+    ent_coef: 0.002
+    final_ent_coef: 0.001
