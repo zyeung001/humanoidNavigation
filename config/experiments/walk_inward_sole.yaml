@@ -40,6 +40,18 @@
 # SUCCESS, on the five floors AND on video: both feet lift in >= 80% of swings; sway <= 5 cm; bob <= 1.5 cm;
 # pelvis roll swing <= 8 deg; waist roll swing <= 8 deg; slide_y <= 30 cm per 30 s; feet touching < 1%;
 # up >= 90/120.
+#
+# RESULT, 60M steps (walk_inward_sole-1223-1507, scored 12/24/2026): FAILS, but it is the first run that steps.
+#     passes   both feet lift in 96-100% of swings on all five floors, ~2 cm high; bob 1.0 cm; ~6 cm/s
+#     fails    up 66/120 (72/120 on other seeds), no better than at 10M; slide_y 63-117 cm per 30 s; pelvis roll 13 deg;
+#              waist servo swing 21 deg; sway 5.0-5.9 cm; feet touching up to 3.5%
+# THE TORSO SWINGS ~67 DEG IN THE WORLD, far more than waist_roll_swing_deg says: that number is the SERVO, and the
+# model's passive waist spring (waist_flex_roll) bends ~41 deg more, up to ~27 of its 28.6 deg stop. The spring was
+# fitted to a +-8 deg sweep on 8/14, the bracket was reprinted 10/24, and training never varied it. The policy is
+# tuned to it: mu 0.8, 40 robots, spring x1 / 1.5 / 2 / 4 / rigid = 27 / 7 / 1 / 0 / 0 up (softer not tested).
+# The soles are not the problem: the one-foot poses, searched again at spring x2 and x50, still last a median
+# of 3.0 s (centred soles 0.4-0.5 s). But standing on the right foot asks its hip-roll servo for ~100% of stall.
+# NEXT: vary the waist spring, charge the torso's own lean, and show a step on a stiff waist BEFORE a long run.
 experiment:
   name: walk_inward_sole
   base: config/experiments/walk_periodic.yaml

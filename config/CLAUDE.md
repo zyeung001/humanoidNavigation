@@ -69,6 +69,7 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
 - `walk_inward_sole` = `walk_periodic` around a found stepping motion, on
   `models/humanoid_real_v2_soleplate_inward_flex.xml`: the same soles 31 mm further inward. **The robot is
   not built like that**, so nothing trained on it may be deployed until its soles are moved.
+  60M steps (12/23): both feet lift, but it falls in ~45% of episodes and leans on the modelled waist spring.
 - `clip_to_servo_limits: true` clips every command to `joint_servo_map.yaml` servo_limit, as the
   robot's deploy map does (src/environments/servo_limits.py). Use it for anything that moves far
   from the stance.
