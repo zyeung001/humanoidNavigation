@@ -56,6 +56,7 @@ DEFAULTS = dict(
     heading=2.0, torso_rate=0.5, waist_rate=0.2,
     posture=1.0,                             # hip yaw, waist, arms away from the stand pose, rad^2
     action_rate=0.5, saturation=0.5,
+    touch=1.0,                               # the feet pressing on each other (inward soles, 20 mm apart)
     fall=10.0,
     cap=1.0,                                 # no single cost exceeds this per step
 )
@@ -76,7 +77,7 @@ def periodic_terms(m: dict, w: dict) -> dict:
 
     m: swing (2,) weights, load (2,) share of body weight, sole_z (2,), lift_quality 0..1,
        speed, lateral_speed, step_gain (2,) m, tilt_cos, roll, sway, bob (m), slip (m/s),
-       heading, torso_rate2, waist_rate2, posture2, action_rate2, saturation2, on (gait running)."""
+       heading, torso_rate2, waist_rate2, posture2, action_rate2, saturation2, touch (0/1, feet in contact), on (gait running)."""
     on, cap = float(m["on"]), w["cap"]
     s = np.asarray(m["swing"]) * on
     z = np.asarray(m["sole_z"])
@@ -102,6 +103,7 @@ def periodic_terms(m: dict, w: dict) -> dict:
         "posture": w["posture"] * m["posture2"],
         "action_rate": w["action_rate"] * m["action_rate2"],
         "saturation": w["saturation"] * m["saturation2"],
+        "touch": w["touch"] * float(m.get("touch", 0.0)),
     }
     return {
         "alive": w["alive"],
@@ -157,6 +159,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self.missed_swings = int(cfg.get("walk_missed_swings", 6))
         self.swing_log = SwingLog(cfg.get("walk_lift_m", 0.005))
         self._phase0 = 0.0
+        self._foot_ids = np.sort(list(self.model_spec.foot_body_ids)[:2])
         self._gait_lag_s = 0.0                      # nothing to trail: the clock is the gait
         m = self.env.unwrapped.model
         self._weight_n = float(m.body_subtreemass[1] * abs(m.opt.gravity[2]))
@@ -167,11 +170,19 @@ class PeriodicWalkingEnv(RealWalkingEnv):
             self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
                                          dtype=np.float32)
         print(f"  PeriodicWalkingEnv: {self.ref.period:.2f} s cycle, each foot in swing "
-              f"{self.swing_frac * self.ref.period:.2f} s, {100 * self.w['speed_cmd']:.0f} cm/s asked; no reference motion")
+              f"{self.swing_frac * self.ref.period:.2f} s, {100 * self.w['speed_cmd']:.0f} cm/s asked; "
+              f"{'around ' + cfg['walk_reference'] if self._has_motion else 'no reference motion'}")
 
     def _load_reference(self, cfg) -> GaitReference:
-        """The standing pose at every phase: zero action = stand still under the knee law."""
+        """The standing pose at every phase: zero action = stand still under the knee law. With
+        `walk_reference`, that motion instead (R swings first, as the clock does)."""
         period = float(cfg.get("walk_period_s", 0.7))
+        self._has_motion = bool(cfg.get("walk_reference"))
+        if self._has_motion:
+            ref = super()._load_reference(cfg)
+            if abs(ref.period - period) > 1e-6:
+                raise ValueError(f"walk_reference has a {ref.period} s cycle, walk_period_s says {period}")
+            return ref
         t = np.arange(0.0, period - 1e-9, self._control_dt)
         return GaitReference(t, np.tile(self.residual_baseline, (len(t), 1)), np.zeros((len(t), 2)),
                              period_s=period, advance_m=0.0)
@@ -179,6 +190,14 @@ class PeriodicWalkingEnv(RealWalkingEnv):
     # ----- clock -----
     def phase(self, gait_time_s: float) -> float:
         return (super().phase(gait_time_s) + self._phase0) % 1.0
+
+    def reference(self, gait_time_s: float):
+        """The reference on this env's clock (either foot first), faded in over the first cycle."""
+        if gait_time_s < 0.0 or not self._has_motion:
+            return super().reference(gait_time_s)
+        q, z = self.ref(self.phase(gait_time_s) * self.ref.period)
+        w = min(1.0, gait_time_s / self.ref.period)
+        return ((1.0 - w) * self.residual_baseline + w * q).astype(np.float32), z, 1.0
 
     def swing(self) -> np.ndarray:
         """(R, L) swing weights now, 0 while the opening stand lasts."""
@@ -188,6 +207,18 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         return np.array([swing_weight(self.phase(g), s, self.swing_frac, self.swing_ramp) for s in (0.0, 0.5)])
 
     # ----- state -----
+    def feet_touching(self) -> bool:
+        """Is one foot pressing on the other?"""
+        d = self.env.unwrapped.data
+        pairs = np.sort(self.env.unwrapped.model.geom_bodyid[d.contact.geom[:d.ncon]], axis=1)
+        return bool(np.any(np.all(pairs == self._foot_ids, axis=1)))
+
+    def sole_heights(self) -> np.ndarray:
+        """As the parent's, but a sole held up by the other foot is not off the floor: a search on
+        the inward soles "stepped" by standing one foot on the other (12/23)."""
+        z = super().sole_heights()
+        return np.minimum(z, 0.0) if self.feet_touching() else z
+
     def foot_loads(self) -> np.ndarray:
         """Vertical floor force on each foot, share of body weight (R, L)."""
         f = self.env.unwrapped.data.cfrc_ext
@@ -233,7 +264,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         data = self.env.unwrapped.data
         g = self.measure_gait()                     # sole motion, steps, torso: shared with the parent
         dev = self._track_com()
-        swing, load = self.swing(), self.foot_loads()
+        swing, load, touching = self.swing(), self.foot_loads(), self.feet_touching()
         self.swing_log.update(swing > 0.0, g["z"])
         q = np.asarray(data.qpos[self.act_qposadr])
         quality = float(np.clip(self.swing_log.last_peak / self.w["clearance_m"], 0.0, 1.0).min())
@@ -245,7 +276,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
             heading=g["heading_err"], torso_rate2=g["torso_rate2"], waist_rate2=g["waist_rate2"],
             posture2=float(np.sum(np.square((q - self.residual_baseline)[self._quiet_joints]))),
             action_rate2=float(np.sum(np.square(self._last_action_rate))),
-            saturation2=self._saturation2()), self.w)
+            saturation2=self._saturation2(), touch=touching), self.w)
 
         cause = self.fall_cause(g["height"], g["upright_cos"])
         if cause is None and self.missed_step_terminate and \
@@ -257,7 +288,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self._last_reward_terms = {k: float(v) for k, v in terms.items()}
         info.update(self.gait_info(g))
         sl = self.swing_log
-        info.update({"walk_speed_ema": float(self._v_ema[0]),
+        info.update({"walk_feet_touch": float(touching), "walk_speed_ema": float(self._v_ema[0]),
                      "walk_swings_R": int(sl.swings[0]), "walk_swings_L": int(sl.swings[1]),
                      "walk_lifted_R": int(sl.lifted[0]), "walk_lifted_L": int(sl.lifted[1])})
         return float(sum(terms.values())), cause is not None

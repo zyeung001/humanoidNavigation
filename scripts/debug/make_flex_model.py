@@ -27,6 +27,13 @@ WHAT IT ACHIEVES (knee2 stance, hold, against sysID run 20261025_020236 + the 10
 
   python scripts/debug/make_flex_model.py               # K 7 -> models/humanoid_real_v2_soleplate_flex.xml
   python scripts/debug/make_flex_model.py --k 8 --out /tmp/x.xml
+  python scripts/debug/make_flex_model.py --sole-in 0.031 --out models/humanoid_real_v2_soleplate_inward_flex.xml
+
+--sole-in (12/23): the SAME 160 x 80 mm sole, mounted further towards the other foot. The robot has no
+ankle, so a leaning leg tips its flat sole onto an edge, and the body's COM is 41 mm outside the
+inner edge of a centred sole: one-foot balance lasts 0.4 s. At 31 mm inward (9 mm out, 71 mm in, 20 mm
+between the feet) a held pose stands on either foot for 3 s on 9-10 of 12 random plants. Cost: a standing robot takes
+a sideways shove of 0.4 m/s instead of 0.6. NOT built on the robot.
 Training randomises K per episode (standing_env flex_rand_range scales these values).
 """
 import argparse
@@ -54,7 +61,7 @@ def fmt(v):
     return " ".join(f"{x:.6f}" for x in v)
 
 
-def build(k, c, src=SRC):
+def build(k, c, src=SRC, sole_in=0.0):
     text = Path(src).read_text()
     base = '<joint name="base_joint" type="free" />'
     assert base in text, "free joint line changed"
@@ -72,18 +79,20 @@ def build(k, c, src=SRC):
         axis = R[:, 2]                                         # the foot's lateral axis
         new_mass = mass - FOOT_MASS                            # total mass and COM unchanged
         new_com = (mass * com - FOOT_MASS * gpos) / new_mass
+        # The sole box may sit off-centre under its shin: + is towards the other foot (R shin: +y).
+        shift = sole_in * (1.0 if side == "R" else -1.0) * np.array([0.0, 1.0, 0.0])
         I_foot = FOOT_MASS / 12 * np.array([0.16**2 + 0.08**2, 0.005**2 + 0.08**2, 0.005**2 + 0.16**2])
         seg = text[m.end():m.end() + g.end()]
         # the foot mesh moves too: model_spec finds the feet as the bodies owning the lowest geoms
         vm = re.search(r'( *)<geom class="visual" mesh="(rightfoot_\d)" pos="([^"]*)" quat="([^"]*)" />\n', seg)
         vpos = np.array(vm.group(3).split(), float)
         body = (f'{indent}<body name="foot_{side}" pos="{fmt(pivot)}">\n'
-                f'{indent}  <inertial pos="{fmt(gpos - pivot)}" quat="{fmt(gquat)}" mass="{FOOT_MASS}" '
+                f'{indent}  <inertial pos="{fmt(gpos - pivot + shift)}" quat="{fmt(gquat)}" mass="{FOOT_MASS}" '
                 f'diaginertia="{" ".join(f"{x:.6e}" for x in I_foot * 1.001)}" />\n'
                 f'{indent}  <joint name="ankle_flex_{side}" pos="0 0 0" axis="{fmt(axis)}" range="-0.5 0.5" '
                 f'stiffness="{k:g}" damping="{c:g}" armature="0.0001" actuatorfrcrange="-100 100" />\n'
                 f'{indent}  <geom class="visual" mesh="{vm.group(2)}" pos="{fmt(vpos - pivot)}" quat="{vm.group(4)}" />\n'
-                f'{indent}  <geom class="collision" type="box" pos="{fmt(gpos - pivot)}" quat="{g.group(3)}" '
+                f'{indent}  <geom class="collision" type="box" pos="{fmt(gpos - pivot + shift)}" quat="{g.group(3)}" '
                 f'size="0.00250 0.08000 0.04000" />\n'
                 f'{indent}</body>  <!-- servo play, lumped at the foot (scripts/debug/make_flex_model.py) -->')
         seg = seg.replace(vm.group(0), "")
@@ -102,11 +111,14 @@ def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--k", type=float, default=7.0, help="foot-hinge stiffness per leg, N*m/rad")
     p.add_argument("--c", type=float, default=None, help="damping per leg (default scales with k)")
+    p.add_argument("--sole-in", type=float, default=0.0,
+                   help="move each sole this far towards the other foot, m (same size)")
     p.add_argument("--out", default=str(OUT))
     a = p.parse_args()
     c = a.k * ZETA_PER_K if a.c is None else a.c
-    Path(a.out).write_text(build(a.k, c))
-    print(f"wrote {a.out}  (k {a.k:g}, c {c:.4f} per leg; floating base undamped)")
+    Path(a.out).write_text(build(a.k, c, sole_in=a.sole_in))
+    print(f"wrote {a.out}  (k {a.k:g}, c {c:.4f} per leg; floating base undamped, "
+          f"soles {1000 * a.sole_in:g} mm inward)")
 
 
 if __name__ == "__main__":
