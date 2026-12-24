@@ -51,7 +51,14 @@
 # tuned to it: mu 0.8, 40 robots, spring x1 / 1.5 / 2 / 4 / rigid = 27 / 7 / 1 / 0 / 0 up (softer not tested).
 # The soles are not the problem: the one-foot poses, searched again at spring x2 and x50, still last a median
 # of 3.0 s (centred soles 0.4-0.5 s). But standing on the right foot asks its hip-roll servo for ~100% of stall.
-# NEXT: vary the waist spring, charge the torso's own lean, and show a step on a stiff waist BEFORE a long run.
+#
+# CAN IT STEP ON A STIFF WAIST WITH A QUIET TORSO? (searched 12/24, no training) It steps, but not quietly.
+#   Geometry, rigid waist, servo limits kept: least torso lean that puts the COM 0 / 5 / 10 mm inside the stance sole is
+#   22 / 30 / 37 deg on the right foot and 0 / 8 / 14 on the left (the model's COM sits 6 mm left of centre), so slow
+#   steps swing the torso >= 22-50 deg. Centred soles: the right foot is not reachable at all. Ankle-roll servo: 0 deg.
+#   Search over 0.9-2.0 s cycles, retested on 15 unseen robots, waist x50: the best motion (1.2 s) lifts R / L in 38 / 28% of
+#   swings at 37 deg of torso swing, 9/15 up. Those at 26 deg or less lift in 16% at most.
+# So do not start another long run on this body expecting a level torso.
 experiment:
   name: walk_inward_sole
   base: config/experiments/walk_periodic.yaml
