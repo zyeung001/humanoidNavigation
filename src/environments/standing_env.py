@@ -119,6 +119,13 @@ class StandingEnv(gym.Wrapper):
         self.flex_rand_range = self.cfg.get('flex_rand_range', None)
         self.flex_damping_rand_range = self.cfg.get('flex_damping_rand_range', None)
         self._flex_dofs = None
+        # Waist-flex randomization: scale the passive waist spring (waist_flex_roll_j), drawn LOG-uniform per
+        # episode, damping with its square root. WHY (12/24): walk_inward_sole walked by timing its torso to the one
+        # modelled spring (27 of 40 up; 7 with it 1.5x stiffer, 0 at 4x), and nobody knows the real one: it was
+        # fitted before the bracket was reprinted. flex_rand_range does not reach it (feet only).
+        self.waist_flex_rand_range = self.cfg.get('waist_flex_rand_range', None)
+        self._waist_flex_scale = 1.0
+        self._waist_flex_nominal = None
 
         # Actuator LAG model: the dominant sim2real gap for the real robot. Bench step-response
         # (scripts/deploy/servo_step_response.py) measured the SCS servos at ~50 ms dead time +
@@ -550,6 +557,17 @@ class StandingEnv(gym.Wrapper):
                 m.jnt_stiffness[js] = k0 * ks          # one draw per episode: both legs alike
                 m.dof_damping[m.jnt_dofadr[js]] = c0 * cs
                 self._flex_scale = (float(ks), float(cs))
+
+        if self.waist_flex_rand_range:
+            m = self.env.unwrapped.model
+            if self._waist_flex_nominal is None:
+                j = m.joint("waist_flex_roll_j").id             # KeyError: this model has no waist flex
+                self._waist_flex_nominal = (j, float(m.jnt_stiffness[j]), float(m.dof_damping[m.jnt_dofadr[j]]))
+            j, k0, c0 = self._waist_flex_nominal
+            lo, hi = self.waist_flex_rand_range
+            self._waist_flex_scale = float(np.exp(np.random.uniform(np.log(lo), np.log(hi))))
+            m.jnt_stiffness[j] = k0 * self._waist_flex_scale
+            m.dof_damping[m.jnt_dofadr[j]] = c0 * np.sqrt(self._waist_flex_scale)
 
         # Actuator-gain randomization: scale each position servo's kp/kv per episode, relative
         # to nominal (captured once). gainprm[:,0]=kp, biasprm[:,1]=-kp, biasprm[:,2]=-kv.

@@ -38,6 +38,7 @@ held pose), so the gait is given and RL learns to keep it on its feet.
 """
 from typing import Optional
 
+import mujoco
 import numpy as np
 from gymnasium.spaces import Box
 
@@ -249,6 +250,7 @@ class RealWalkingEnv(StandingEnv):
         self._speed_ema = 0.0
         self._yaw0 = 0.0
         self._foot_geoms = None
+        self._chest = None
         # The reward counts the gait as running this long after the clock starts: the joints trail
         # the reference by walk_track_lag_s.
         self._gait_lag_s = self.walk_track_lag_s
@@ -311,6 +313,18 @@ class RealWalkingEnv(StandingEnv):
         self.sole_heights()                                  # builds the geom list once
         d = self.env.unwrapped.data
         return np.array([float(d.geom_xpos[g][0]) for g, _ in self._foot_geoms])
+
+    def torso_lean(self) -> tuple:
+        """The chest's sideways lean in the WORLD (rad, + = to its left) and how fast it leans (rad/s). Not the
+        waist servo: the passive waist spring bends too, and 12/24 the torso swung ~67 deg while the servo
+        said 21."""
+        m, d = self.env.unwrapped.model, self.env.unwrapped.data
+        if self._chest is None:
+            self._chest = m.body("0003_8").id
+        up = d.xmat[self._chest].reshape(3, 3)[:, 2]
+        v = np.zeros(6)
+        mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, self._chest, v, 0)
+        return float(np.arctan2(up[1], up[2])), -float(v[0])          # + roll about x leans to the right
 
     @staticmethod
     def _yaw(quat) -> float:
@@ -394,7 +408,8 @@ class RealWalkingEnv(StandingEnv):
         quat = data.qpos[3:7]
         grav = self._projected_gravity(quat)
         dyaw = self._yaw(quat) - self._yaw0
-        return dict(on=on, z=z, step_gain=step_gain, rear_gain=rear_gain, moved=moved,
+        lean, lean_rate = self.torso_lean()
+        return dict(on=on, torso_lean=lean, torso_lean_rate=lean_rate, z=z, step_gain=step_gain, rear_gain=rear_gain, moved=moved,
                     height=self._get_height(), upright_cos=-float(grav[2]),
                     roll=float(np.arctan2(-grav[1], -grav[2])),
                     torso_rate2=float(data.qvel[3] ** 2 + data.qvel[4] ** 2),
@@ -409,6 +424,7 @@ class RealWalkingEnv(StandingEnv):
                 "walk_steps_R": int(self.steps.count[0]), "walk_steps_L": int(self.steps.count[1]),
                 "walk_rear_progress_m": self.rear_progress_m,
                 "walk_torso_rate": float(np.sqrt(g["torso_rate2"])),
+                "walk_torso_lean": g["torso_lean"], "walk_torso_lean_rate": abs(g["torso_lean_rate"]),
                 "walk_waist_roll": float(data.qpos[self.act_qposadr[8]]),
                 "walk_waist_pitch": float(data.qpos[self.act_qposadr[9]]),
                 "walk_slide_x_m": float(g["moved"][:, 0].sum()), "walk_slide_y_m": float(g["moved"][:, 1].sum()),

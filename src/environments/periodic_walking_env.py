@@ -56,6 +56,8 @@ DEFAULTS = dict(
     heading=2.0, torso_rate=0.5, waist_rate=0.2,
     posture=1.0,                             # hip yaw, waist, arms away from the stand pose, rad^2
     action_rate=0.5, saturation=0.5,
+    torso_lean=0.0, torso_lean_free_deg=18.0,  # the chest's sideways lean in the world beyond the free band, rad^2
+    torso_lean_rate=0.0,                     # ... and how fast it leans, (rad/s)^2 (torso_rate is the PELVIS)
     touch=1.0,                               # the feet pressing on each other (inward soles, 20 mm apart)
     fall=10.0,
     cap=1.0,                                 # no single cost exceeds this per step
@@ -104,6 +106,8 @@ def periodic_terms(m: dict, w: dict) -> dict:
         "action_rate": w["action_rate"] * m["action_rate2"],
         "saturation": w["saturation"] * m["saturation2"],
         "touch": w["touch"] * float(m.get("touch", 0.0)),
+        "torso_lean": w["torso_lean"] * on * beyond(m.get("torso_lean", 0.0), np.radians(w["torso_lean_free_deg"]), 1.0),
+        "torso_lean_rate": w["torso_lean_rate"] * on * m.get("torso_lean_rate", 0.0) ** 2,
     }
     return {
         "alive": w["alive"],
@@ -160,13 +164,16 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self.swing_log = SwingLog(cfg.get("walk_lift_m", 0.005))
         self._phase0 = 0.0
         self._foot_ids = np.sort(list(self.model_spec.foot_body_ids)[:2])
+        self._priv_waist = False
         self._gait_lag_s = 0.0                      # nothing to trail: the clock is the gait
         m = self.env.unwrapped.model
         self._weight_n = float(m.body_subtreemass[1] * abs(m.opt.gravity[2]))
         self._quiet_joints = np.array([1, 5] + list(range(8, 17)))      # hip yaws, waist, arms
         if self.privileged_critic:                  # what this reward reads and the actor cannot
-            self.privileged_dim += PRIV_EXTRA
-            self.walking_obs_dim += PRIV_EXTRA
+            self._priv_waist = bool(self.waist_flex_rand_range)     # the waist's stiffness, when it varies
+            extra = PRIV_EXTRA + int(self._priv_waist)
+            self.privileged_dim += extra
+            self.walking_obs_dim += extra
             self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
                                          dtype=np.float32)
         print(f"  PeriodicWalkingEnv: {self.ref.period:.2f} s cycle, each foot in swing "
@@ -228,7 +235,8 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         com_vel = getattr(self, "_com_vel", np.zeros(3))
         mu = 1.0 if self.friction is None else self.friction
         return np.concatenate([super()._privileged_state(), 5.0 * com_vel, 50.0 * self.sole_heights(),
-                               self.foot_loads(), [mu]]).astype(np.float32)
+                               self.foot_loads(), [mu],
+                               [np.log(self._waist_flex_scale)] if getattr(self, "_priv_waist", False) else []]).astype(np.float32)
 
     def reset(self, seed: Optional[int] = None):
         self._phase0 = float(np.random.randint(2)) * 0.5               # either foot steps first
@@ -276,7 +284,8 @@ class PeriodicWalkingEnv(RealWalkingEnv):
             heading=g["heading_err"], torso_rate2=g["torso_rate2"], waist_rate2=g["waist_rate2"],
             posture2=float(np.sum(np.square((q - self.residual_baseline)[self._quiet_joints]))),
             action_rate2=float(np.sum(np.square(self._last_action_rate))),
-            saturation2=self._saturation2(), touch=touching), self.w)
+            saturation2=self._saturation2(), touch=touching,
+            torso_lean=g["torso_lean"], torso_lean_rate=g["torso_lean_rate"]), self.w)
 
         cause = self.fall_cause(g["height"], g["upright_cos"])
         if cause is None and self.missed_step_terminate and \

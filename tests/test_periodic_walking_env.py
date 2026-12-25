@@ -166,3 +166,15 @@ def test_sway_and_bob_ignore_drift():
     assert slow["sway_cm"] > 9.0                              # a slow hip sway must not be averaged away
     assert g["air_R_pct"] == pytest.approx(40, abs=3) and g["air_L_pct"] == 0.0
     assert np.isnan(gait_metrics({k: v[:10] for k, v in rec.items()}, 0.7, 0.025)["sway_cm"])
+
+
+def test_torso_lean_is_charged_beyond_the_free_band_only():
+    m = dict(on=1.0, swing=np.zeros(2), load=np.full(2, 0.5), sole_z=np.zeros(2), lift_quality=0.0, speed=0.0,
+             lateral_speed=0.0, step_gain=np.zeros(2), tilt_cos=1.0, roll=0.0, sway=0.0, bob=0.0, slip=0.0,
+             heading=0.0, torso_rate2=0.0, waist_rate2=0.0, posture2=0.0, action_rate2=0.0, saturation2=0.0)
+    w = {**DEFAULTS, "torso_lean": 10.0, "torso_lean_rate": 0.1}
+    lean = {**m, "torso_lean": np.radians(28.0), "torso_lean_rate": -2.0}
+    assert periodic_terms(lean, DEFAULTS)["torso_lean"] == 0.0          # off unless asked for
+    assert periodic_terms({**m, "torso_lean": np.radians(17.0)}, w)["torso_lean"] == 0.0
+    assert periodic_terms(lean, w)["torso_lean"] == pytest.approx(-10.0 * np.radians(10.0) ** 2)
+    assert periodic_terms(lean, w)["torso_lean_rate"] == pytest.approx(-0.4)
