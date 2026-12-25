@@ -1,0 +1,83 @@
+# Walking on the feet the robot has: a quick, even step, trained with the things that go wrong on hardware.
+#
+# WHY (12/25/2026). The user chose the normal (centred) feet over walk_quiet_lean's inward ones: less torso swing, nothing to
+# print. A stress test of the steps found so far (one real-world problem at a time) showed that ALL of them fall with loose
+# feet, sensor errors or bumps, which standing survives: an open-loop step cannot react. That is what this run has to learn.
+#
+# WHAT CHANGED against walk_quiet_lean
+#   * feet: humanoid_real_cad_centred.xml, the 160 x 80 mm soles on the robot today;
+#   * the motion, config/gaits/normal_step_v1.npz: 0.65 s cycle, left half = the mirrored right half (the first ones leaned 14 deg
+#     left and 8 right: nothing had asked for even sides). A quick step rocks from foot to foot and never balances on one, so it
+#     needs half the torso swing. Slower cycles (0.9-1.2 s) stopped lifting or fell more;
+#   * charges: torso lean from 10 deg (was 18) and its speed, landings above 1.5 body weights (new), foot sliding x1.5;
+#   * problems in training, sizes GUESSED, not measured: servo zeros off by 1.5 deg (new: the robot cannot see it), foot hinges
+#     0.85-1.45x (that range IS measured), crooked/biased IMU, weak and slow servos, small pushes on the chest, and several at once.
+#
+# FIRM FEET DECIDE IT. The motion alone, 24 robots with nothing else wrong, foot hinge x0.75 / 0.85 / 0.9 / 1.0 / 1.2 / 1.45:
+# up 0 / 1 / 7 / 22 / 24 / 24, feet lifting ~9 / 20 / 30 / 57 / 84 / 88%. On one foot a hinge of 7 N m/rad cannot carry the robot by
+# itself (m g h = 8.7). Stiffening the real foot joint is worth more than any change made here.
+#
+# THE ROBOT CANNOT RUN THIS YET. The step bends the knees ~12 deg backward and the servos of both knees (7, 11) stop at about
+# straight; inside today's limits no dependable step was found.
+#
+# THE REWARD WAS CHECKED FIRST (discounted return, 20 random episodes): the motion 86, with starting exploration noise 92,
+# standing still 19, half the motion (hardly lifts) 12.
+#
+# THE MOTION ALONE AND A SHORT TRIAL (1.2M steps, 2% of the run), 24 episodes of 30 s per line:
+#                                 motion alone        after the trial
+#   five floors, up               71 / 120            74 / 120         feet lift R/L 45/53% -> 55/59%, torso swing 21 -> 21 deg
+#   ten fault tests, up           129 / 240           143 / 240
+#     servo zeros off ~2 deg      7 / 24              6 / 24
+#     loose feet (0.85-0.9x)      2 / 24              2 / 24
+#     sensor off                  7 / 24              10 / 24
+#     all at once                 14 / 24             14 / 24
+# Lifting improves first. A calmer torso, softer landings (3.2 body weights) and less sliding (~120 cm per 30 s) are NOT shown yet.
+#
+#   python scripts/train_standing.py --config config/experiments/walk_normal_feet.yaml --wandb online
+#   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --friction 0.3 0.5 0.8 1.2 1.5
+#   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --faults
+#   python scripts/walking_video.py --run runs/<name> --which checkpoints/10000000
+#
+# STOP IT at 10M steps unless it beats "reference alone" in BOTH tests on staying up, with feet lifting at least as often and
+# no more torso swing.
+# SUCCESS, on both tests AND on video: up >= 110/120 on the floors and >= 80% with faults; both feet lift in >= 80% of swings;
+# torso swing <= 20 deg, even left and right (mean within 2 deg); landings <= 2.5 body weights; slide_y <= 40 cm per 30 s.
+experiment:
+  name: walk_normal_feet
+  base: config/experiments/walk_quiet_lean.yaml
+  description: Periodic-gait RL around a quick even step on the robot's own feet, trained with servo zero errors, loose feet, sensor faults and bumps.
+  hypothesis: The step already lifts both feet; feedback learned under these faults keeps it up where the open-loop step falls, with a calmer torso.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, cad-true-body, normal-feet]
+overrides:
+  standing:
+    xml_file: models/humanoid_real_cad_centred.xml
+    walk_reference: config/gaits/normal_step_v1.npz
+    walk_period_s: 0.65
+    walk_missed_swings: 7                # 4.6 s
+    waist_flex_rand_range: [2.0, 50.0]
+    flex_rand_range: [0.85, 1.45]        # what the robot measured (flex_plant.yaml); below it nothing walks
+    servo_zero_rand: 0.026               # rad, 1 sd
+    feedback_prior:                      # the knee law, kept, and the motion's own hip-roll feedback
+      R_knee: {pg_x: 0.5, gyro_y: 0.8}
+      L_knee: {pg_x: 0.5, gyro_y: 0.8}
+      R_hip_roll: {pg_y: 0.435, gyro_x: 0.052}
+      L_hip_roll: {pg_y: -0.435, gyro_x: -0.052}
+    walk_periodic: {alive: 1.0, clearance: 6.0, clearance_m: 0.01, sway: 0.1, waist_rate: 0.1, saturation: 3.0, slip: 9.0,
+                    torso_lean: 15.0, torso_lean_free_deg: 10.0, torso_lean_rate: 0.15, landing: 1.0, landing_free: 1.5}
+    training_scenarios:                  # on top of everything randomised above
+      mix: {as_configured: 0.45, sensor_faults: 0.2, slow_plant: 0.1, torso_pushes: 0.15, everything: 0.1, wide_start: 0.0, big_kicks: 0.0}
+      define:
+        sensor_faults:
+          family: sensor
+          about: gyro bias to 0.08 rad/s, IMU tilt to 3 deg, encoders to 3 deg
+          sensors: {gyro_bias: [0, 0.08], imu_tilt_deg: [0, 3], encoder_bias: [0, 0.05]}
+        torso_pushes:
+          family: push
+          about: 0.5-1.5 N hand pushes on the upper torso for 0.15-0.25 s, a bump rather than a shove
+          disturb: {kind: push, magnitude: [0.5, 1.5], duration_s: [0.15, 0.25], first_s: [1.0, 3.0], interval_s: [2.0, 4.0]}
+        everything:
+          family: combined
+          about: smaller amounts of all of it at once
+          disturb: {kind: push, magnitude: [0.3, 1.0], duration_s: [0.15, 0.25], first_s: [1.0, 3.0], interval_s: [2.0, 4.0]}
+          sensors: {gyro_bias: [0, 0.05], imu_tilt_deg: [0, 2], encoder_bias: [0, 0.03]}
+          plant: {servo_lag: [1.0, 1.2], servo_gain: [0.8, 1.0]}
