@@ -145,3 +145,19 @@ def test_lean_limits_lean_the_way_the_robot_does():
 
 def test_margin_is_what_the_doc_says():
     assert MARGIN_DEG == 3.0 and len(COLLISION_DEG) == 17
+
+
+def test_the_waist_bracket_is_drawn_without_a_gap(models):
+    """The bracket and the servo above it move together when the waist spring bends, and drawing weighs nothing."""
+    m = models[1]
+    d = mujoco.MjData(m)
+    where = {m.mesh(m.geom_dataid[g]).name: g for g in range(m.ngeom) if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH}
+    bracket, above = where["XYWaist_1"], where["YZWaist_1"]
+    gaps = []
+    for bend in (0.0, 0.3):
+        d.qpos[3] = 1.0
+        d.qpos[m.jnt_qposadr[m.joint("waist_flex_roll_j").id]] = bend
+        mujoco.mj_forward(m, d)
+        gaps.append(d.geom_xmat[bracket].reshape(3, 3).T @ (d.geom_xpos[above] - d.geom_xpos[bracket]))
+    np.testing.assert_allclose(gaps[0], gaps[1], atol=1e-6)
+    assert m.body_mass[m.body("waist_flex_roll").id] < 1e-4

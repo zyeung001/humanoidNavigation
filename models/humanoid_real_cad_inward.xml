@@ -171,10 +171,6 @@
       <body name="0003_6" pos="0.638704 0.536268 1.07481">
         <inertial pos="-0.085091 -0.477962 -0.560107" mass="0.154732" fullinertia="6.2717e-05 8.7002e-05 6.2619e-05 -3.8531e-07 1.0349e-05 1.3163e-06" />
         <joint name="Revolute 22" pos="-0.05248 -0.4797 -0.58852" axis="-1 0 0" range="-0.7854 0.8203" actuatorfrcrange="-100 100" armature="0.0437" damping="0" />
-        <geom class="visual" mesh="0003_6" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
-        <geom class="visual" mesh="XYWaist_1" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
-        <geom class="visual" mesh="0004_4" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
-        <geom class="visual" mesh="Servo_SC15_1" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
         <geom class="collision" type="box" pos="-0.08313 -0.47849 -0.56513" quat="-0.49797 -0.50202 0.49797 0.50202" size="0.02555 0.03237 0.03265" />
         <body name="waist_flex_roll" pos="0 0 0">
           <inertial pos="0 0 0" mass="1e-5" diaginertia="1e-9 1e-9 1e-9" quat="0 0 0 1" />
@@ -259,6 +255,10 @@
             <geom class="visual" mesh="Servo_SC15_2" pos="0.0105 -0.022015 -1.08498" quat="0 0 0 1" />
             <geom class="collision" type="capsule" pos="-0.56602 -0.08395 -0.51365" quat="0.99999 0.00326 0 0" size="0.02672 0.02259" />
           </body>
+          <geom class="visual" mesh="0003_6" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
+          <geom class="visual" mesh="XYWaist_1" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
+          <geom class="visual" mesh="0004_4" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
+          <geom class="visual" mesh="Servo_SC15_1" pos="0.482752 -0.417042 -1.07481" quat="0 0 0 1" />
         </body>
       </body>
       <geom class="visual" mesh="base_link" pos="1.121456 0.119226 0" quat="0 0 0 1" />
