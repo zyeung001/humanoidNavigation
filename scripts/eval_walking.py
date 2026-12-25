@@ -52,6 +52,7 @@ from src.environments.real_walking_env import make_real_walking_env  # noqa: E40
 
 REC = {"com_y": "walk_com_y", "com_z": "walk_com_z", "roll": "walk_pelvis_roll",
        "waist_roll": "walk_waist_roll", "waist_pitch": "walk_waist_pitch", "torso_rate": "walk_torso_rate",
+       "torso_lean": "walk_torso_lean", "torso_lean_rate": "walk_torso_lean_rate",
        "sole_z_R": "walk_sole_z_R", "sole_z_L": "walk_sole_z_L"}
 
 
@@ -158,7 +159,7 @@ def summary(eps):
                 rear_progress_cm=round(100 * float(np.mean([e["rear_progress_m"] for e in eps])), 1),
                 **{k: _mean(eps, k) for k in
                    ("lifted_R_pct", "lifted_L_pct", "feet_touch_pct", "air_R_pct", "air_L_pct", "lift_R_cm", "lift_L_cm",
-                    "sway_cm", "bob_cm", "pelvis_roll_swing_deg", "torso_rate_p95_dps",
+                    "sway_cm", "bob_cm", "pelvis_roll_swing_deg", "torso_lean_swing_deg", "torso_lean_rate_p95_dps", "torso_rate_p95_dps",
                     "waist_roll_swing_deg", "waist_pitch_swing_deg", "slide_x_cm_per_30s", "slide_y_cm_per_30s")},
                 falls_s=[round(e["fell_s"], 1) for e in eps if e["fell_s"] is not None])
 
