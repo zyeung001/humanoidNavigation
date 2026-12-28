@@ -39,6 +39,9 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
   sim truth after the 228 actor dims and the policy's actor reads only those (asymmetric_policy.py;
   export ships the actor alone). `critic_warmup: {warmup_steps, rampup_steps, max_scale, extra_vf_epochs}`
   freezes the actor while a new critic learns (use rampup 0 / max_scale 1 with ppo_adaptive_kl).
+- `imu_tilt_rand_deg` (default 0) / `obs_delay_ms: [lo, hi]` (default off): per-episode IMU
+  mounting tilt (rotates gravity and gyro) and a fractional sensor-stream delay (not last_action).
+  Joint zero offsets are `bias_jpos` (per-episode normal std, rad).
 - `lcp_lambda` (default 0; needs `algo: ppo_adaptive_kl`): LCP smoothness, loss += lambda *
   mean ||d mu / d obs_norm||^2 on the action MEAN. `lcp_batch` (default 0 = all): estimate it on
   that many samples per minibatch (same expectation, cheaper). Runs: `flex_plant_v3_lcp1e-3`
