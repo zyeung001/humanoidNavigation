@@ -112,6 +112,11 @@ stands still under the knee law.
 - **Body limits (measured 12/22):** with no ankle, bending the knee more than the hip LOWERS the toe.
   Foot-flat lift is ~1 cm with the pelvis level and ~1 cm more per 2 deg of roll: do not charge
   roll down to zero, and do not ask for more than ~1.5 cm.
+- **`walk_reference` (optional, `walk_inward_sole`):** centres the box on that motion instead of the stand
+  pose, on the env's clock and faded in over the first cycle. Zero action then steps. Build it with
+  `scripts/build_periodic_reference.py`, which shifts it ahead of the clock by the servo lag (~0.3 s).
+- **Feet touching:** `feet_touching()` is charged (`touch`), and `sole_heights()` reads <= 0 while it lasts,
+  so standing one foot on the other is not a lift.
 - **COM, not `qvel[0]`:** the root frame's origin is far from the body, so its velocity mixes in
   pitch and yaw rate. This env differences `subtree_com`.
 - **Obs with `privileged_critic`:** the clock sits at 228-230, BEFORE the privileged block; the actor

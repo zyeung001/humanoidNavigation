@@ -100,6 +100,8 @@ python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2
 - `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
   real time, side view + a front view that does not follow sway or bob, with a strip of scheduled
   vs real foot lift. `validation_video.py` cannot film walking (it builds the standing env).
+- `build_periodic_reference.py`: the same for `walk_gait: periodic`. Shifts a found one-cycle motion ahead of the
+  clock until its lifts land in the swing windows (the servos lag ~0.2-0.3 s), clips it to the servo limits.
 - `build_walk_reference.py`: joins step command sequences into one cycle, then replays it open-loop
   in the suite's `quiet` env, after a 3 s settle on the standing pose, to record the sole heights
   and advance. It refuses to save a cycle that falls.

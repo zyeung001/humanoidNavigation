@@ -16,7 +16,8 @@ forward (x) and sideways (y), both feet summed -- walk_march's feet scrubbed ~75
 -- v4 @50M walked by swinging the waist ~60 deg, which survival and steps did not show (11/17).
 Gait (12/22), p5-p95 about a mean of whole gait cycles (3 s or more): sway (COM side to side), bob (COM up and
 down), pelvis roll swing; and per foot the share of time its whole sole is off the floor, how high
-it gets, and for a periodic gait the share of its scheduled swings that really lifted.
+it gets, and for a periodic gait the share of its scheduled swings that really lifted (a sole resting
+on the other foot does not count) and the share of time the feet touch each other.
 
 SURVIVAL IS NOT SUCCESS. A periodic gait's zero-action baseline stands still and hardly ever
 falls, so "beats the reference" means nothing there: read lifted_pct, sway, bob and slide, then
@@ -76,7 +77,7 @@ def run_episodes(cfg, policy, seeds, seconds):
         x0 = float(d.subtree_com[0][0])
         fell = None
         rec = {k: [] for k in REC}
-        slide, swings = np.zeros(2), []
+        slide, swings, touch = np.zeros(2), [], []
         steps = int(round(seconds / env._control_dt))
         for k in range(steps):
             obs, _, term, trunc, info = env.step(policy(obs))
@@ -84,6 +85,7 @@ def run_episodes(cfg, policy, seeds, seconds):
                 for name, key in REC.items():
                     rec[name].append(info[key])
                 swings.append([info.get(f"walk_{w}_{f}", 0) for w in ("lifted", "swings") for f in "RL"])
+                touch.append(info.get("walk_feet_touch", 0.0))
                 slide += (info["walk_slide_x_m"], info["walk_slide_y_m"])
             if term:
                 fell = (k + 1) * env._control_dt
@@ -102,6 +104,7 @@ def run_episodes(cfg, policy, seeds, seconds):
                         rear_progress_m=float(info.get("walk_rear_progress_m", 0.0)),
                         slide_x_cm_per_30s=float(100 * slide[0] * 30.0 / max(t_up, 1e-6)),
                         slide_y_cm_per_30s=float(100 * slide[1] * 30.0 / max(t_up, 1e-6)),
+                        feet_touch_pct=100.0 * float(np.mean(touch)) if touch else 0.0,
                         **gait_metrics(rec, env.ref.period, env._control_dt), **lifted))
     return out
 
@@ -154,7 +157,7 @@ def summary(eps):
                 steps_L_per_ep=round(float(np.mean([e["steps_L"] for e in eps])), 2),
                 rear_progress_cm=round(100 * float(np.mean([e["rear_progress_m"] for e in eps])), 1),
                 **{k: _mean(eps, k) for k in
-                   ("lifted_R_pct", "lifted_L_pct", "air_R_pct", "air_L_pct", "lift_R_cm", "lift_L_cm",
+                   ("lifted_R_pct", "lifted_L_pct", "feet_touch_pct", "air_R_pct", "air_L_pct", "lift_R_cm", "lift_L_cm",
                     "sway_cm", "bob_cm", "pelvis_roll_swing_deg", "torso_rate_p95_dps",
                     "waist_roll_swing_deg", "waist_pitch_swing_deg", "slide_x_cm_per_30s", "slide_y_cm_per_30s")},
                 falls_s=[round(e["fell_s"], 1) for e in eps if e["fell_s"] is not None])
@@ -185,7 +188,7 @@ def main():
         from src.training.experiment import load_experiment
         cfg = load_experiment(a.config).task_cfg("standing")
     seeds = list(range(a.seed * 1000, a.seed * 1000 + a.episodes))
-    periodic = cfg.get("walk_gait") == "periodic"
+    periodic = cfg.get("walk_gait") == "periodic" and not cfg.get("walk_reference")   # no motion under it
     base = "standing still (zero action)" if periodic else "reference alone"
     who = {} if (a.no_baseline and a.run) else {base: None}
     if a.run:
