@@ -1,0 +1,60 @@
+# Walking on the body that faces the right way (humanoid_real_cad_inward.xml), for ANY waist stiffness.
+#
+# WHY (12/24/2026). walk_inward_sole (60M) was the first run that stepped, and failed: it timed its torso to the one
+# modelled waist spring (27 of 40 up; 0 with it 4x stiffer) and swung the torso ~67 deg. On video the user accepted a step
+# with ~37 deg of torso swing on a stiff waist, asked for the arms further out, and found the body drawn backwards.
+#
+# WHAT CHANGED
+#   * the body: turned by 180 deg to match the CAD and the robot, inward feet (75 g), joints limited by CAD collisions
+#     instead of the old software limits (scripts/model/make_cad_true_model.py);
+#   * the waist spring is drawn per episode, 1-50x the fitted one (log-uniform); the critic is told, the actor is not;
+#   * the torso's lean in the WORLD (spring included) is charged past +-18 deg, and its speed always; both are in the eval
+#     as torso_lean_swing_deg and torso_lean_rate_p95_dps (waist_roll_swing_deg is the servo only);
+#   * arms 15 deg out: they never touched the body in the search;
+#   * the motion under the policy, config/gaits/quiet_lean_v1.npz: 1.2 s cycle, found on this body over varied robots,
+#     with a hip-roll feedback of its own on top of the knee law.
+#
+# THE ROBOT CANNOT RUN THIS YET: the feet are not printed and its servos still hold the old limits.
+#
+# THE MOTION ALONE (no policy). Search, 72 fresh robots, 12 s: 56 up; torso swing 40 deg with a stiff waist (14-50x), 64 with
+# a soft one (1.5-4x). In this env, 24 episodes of 30 s on each of five floors: up 12 / 14 / 13 / 10 / 8 = 57 of 120; right foot
+# lifts in ~33% of swings, left ~51%, 5-7 mm high; torso swing 50 deg at 175 deg/s (p95); sway 6 cm; slide_y 80-160 cm per 30 s.
+# So it steps on any waist, and it still leans, slides and falls too much: that is what training is for.
+#
+# THE REWARD WAS CHECKED FIRST (discounted return, 20 random episodes): the motion 60, with starting exploration noise 41,
+# half the motion (hardly lifts) 38, standing still 29.
+#
+# TRIAL, 600k steps: reward per step rises to 0.72, KL 0.010-0.016. Same 120 episodes: up 60 (57), right foot lifts 39% (33), left
+# 59% (51), torso swing 50 deg (50), slide_y 71-149 cm. Lifting improves first; less lean and staying up are NOT shown yet.
+#
+#   python scripts/train_standing.py --config config/experiments/walk_quiet_lean.yaml --wandb online
+#   python scripts/eval_walking.py --run runs/<name> --which checkpoints/10000000 --friction 0.3 0.5 0.8 1.2 1.5
+#   python scripts/walking_video.py --run runs/<name> --which checkpoints/10000000
+#
+# STOP IT EARLY at 10M steps if it does not beat the motion alone (the "reference alone" row of the eval) in both
+# staying up and lifting, or if the torso swings more than the motion's.
+# SUCCESS, on the five floors AND on video: both feet lift in >= 80% of swings; up >= 90/120; torso lean swing <= 40 deg;
+# sway <= 5 cm; bob <= 1.5 cm; slide_y <= 30 cm per 30 s; feet touching < 1%.
+experiment:
+  name: walk_quiet_lean
+  base: config/experiments/walk_inward_sole.yaml
+  description: Periodic-gait RL around a step found on the correctly facing body, waist stiffness varied 1-50x, world torso lean charged.
+  hypothesis: With the waist stiffness unknown to it the policy cannot time itself to a spring, so it steps on any waist with no more torso swing than the motion it starts from.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, cad-true-body, inward-sole]
+overrides:
+  standing:
+    xml_file: models/humanoid_real_cad_inward.xml
+    joint_map: config/joint_servo_map_cad.yaml
+    waist_flex_rand_range: [1.0, 50.0]
+    walk_reference: config/gaits/quiet_lean_v1.npz
+    walk_period_s: 1.2
+    walk_missed_swings: 4                # 4.8 s, as before
+    #                   R_roll yaw  pitch   knee     L_roll yaw pitch   knee     W_roll W_pitch W_yaw  R arm (pitch, roll, elbow)  L arm
+    residual_baseline: [0.0, 0.0, 0.0067, 0.00926, 0.0, 0.0, 0.0067, 0.00926, 0.0, 0.1231, 0.0, 0.0, -0.262, 0.0, 0.0, 0.262, 0.0]
+    feedback_prior:                      # the knee law, kept, and the motion's own hip-roll feedback
+      R_knee: {pg_x: 0.5, gyro_y: 0.8}
+      L_knee: {pg_x: 0.5, gyro_y: 0.8}
+      R_hip_roll: {pg_y: -0.206, gyro_x: 0.07}
+      L_hip_roll: {pg_y: 0.206, gyro_x: -0.07}
+    walk_periodic: {alive: 1.0, clearance: 6.0, clearance_m: 0.01, sway: 0.1, waist_rate: 0.1, saturation: 3.0,
+                    torso_lean: 15.0, torso_lean_free_deg: 18.0, torso_lean_rate: 0.1}

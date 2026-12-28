@@ -6,6 +6,8 @@ by ~0.2 s, so a motion drawn on the clock lifts each foot AFTER its swing window
 it a missed swing. This replays the motion in the experiment's env (nominal plant, no scenario) at
 every whole-step time shift, keeps the one whose lifts land in their windows, and stores the sole
 heights and distance per cycle it really makes. Commands are clipped to the servo limits.
+With --plants N each shift is judged on N episodes (one is luck when the config varies the waist spring):
+the best mean, a fall counting as nothing.
 
   python scripts/build_periodic_reference.py --config config/experiments/walk_inward_sole.yaml \
       --motion found.npz --out config/gaits/inward_step_v1.npz
@@ -32,11 +34,11 @@ NOMINAL = dict(debug_print_every=0, obs_noise=False, domain_rand=False, actuator
 CYCLES = 7
 
 
-def replay(env, ref):
+def replay(env, ref, seed=0):
     """(share of clearance inside the swing windows, sole heights over the last cycles, m per cycle, fell)."""
     env.ref = ref
-    np.random.seed(0)
-    env.reset(seed=0)
+    np.random.seed(seed)
+    env.reset(seed=seed)
     env._phase0 = 0.0
     n, z, x, sw = len(ref.t), [], [], []
     for _ in range(int(round(0.5 / env._control_dt)) + CYCLES * n):
@@ -57,6 +59,7 @@ def main():
     p.add_argument("--config", required=True)
     p.add_argument("--motion", required=True)
     p.add_argument("--out", required=True)
+    p.add_argument("--plants", type=int, default=1, help="episodes per time shift")
     a = p.parse_args()
     m = np.load(a.motion)
     period, q = float(m["period_s"]), np.asarray(m["q"], np.float32)
@@ -69,12 +72,17 @@ def main():
     t = np.round(np.arange(len(q)) * env._control_dt, 6)
     best = None
     for lead in range(0, int(0.45 / env._control_dt) + 1):
-        r = replay(env, GaitReference(t, np.roll(q, -lead, axis=0), np.zeros((len(t), 2)), period, 0.0))
-        print(f"  lead {1000 * lead * env._control_dt:4.0f} ms: in-window clearance {1000 * r[0]:7.1f}{'  FELL' if r[3] else ''}")
-        if not r[3] and (best is None or r[0] > best[1][0]):
-            best = (lead, r)
+        ref = GaitReference(t, np.roll(q, -lead, axis=0), np.zeros((len(t), 2)), period, 0.0)
+        rs = [replay(env, ref, seed) for seed in range(a.plants)]
+        up = [r for r in rs if not r[3]]
+        print(f"  lead {1000 * lead * env._control_dt:4.0f} ms: in-window clearance {1000 * np.mean([r[0] for r in rs]):7.1f}"
+              f"{f'  fell {a.plants - len(up)}/{a.plants}' if len(up) < a.plants else ''}")
+        if up:
+            r = (float(np.mean([r[0] for r in rs])), np.mean([r[1] for r in up], axis=0), float(np.mean([r[2] for r in up])), False)
+            if best is None or r[0] > best[1][0]:
+                best = (lead, r)
     if best is None:
-        raise SystemExit("the motion falls on the nominal plant at every shift")
+        raise SystemExit("the motion falls at every shift")
     lead, (_, z, advance, _) = best
     q = np.roll(q, -lead, axis=0)
     np.savez(a.out, t=t, q=q, foot_z=z.astype(np.float32), period_s=period, advance_m=max(advance, 0.0))

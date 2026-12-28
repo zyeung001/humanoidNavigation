@@ -33,6 +33,10 @@ def gait_metrics(rec: dict, period_s: float, dt: float) -> dict:
            "waist_roll_swing_deg": float(np.degrees(swing_range(rec["waist_roll"]))),
            "waist_pitch_swing_deg": float(np.degrees(swing_range(rec["waist_pitch"]))),
            "torso_rate_p95_dps": float(np.degrees(np.percentile(rec["torso_rate"], 95))) if len(rec["torso_rate"]) else float("nan")}
+    if "torso_lean" in rec:                          # the chest in the world, waist spring included
+        out["torso_lean_swing_deg"] = float(np.degrees(swing_range(rec["torso_lean"])))
+        r = rec["torso_lean_rate"]
+        out["torso_lean_rate_p95_dps"] = float(np.degrees(np.percentile(r, 95))) if len(r) else float("nan")
     for f in "RL":
         z = np.asarray(rec[f"sole_z_{f}"])
         out[f"air_{f}_pct"] = 100 * float(np.mean(z > AIR_M)) if len(z) else float("nan")
