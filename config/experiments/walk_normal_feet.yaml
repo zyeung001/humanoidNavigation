@@ -42,6 +42,20 @@
 # no more torso swing.
 # SUCCESS, on both tests AND on video: up >= 110/120 on the floors and >= 80% with faults; both feet lift in >= 80% of swings;
 # torso swing <= 20 deg, even left and right (mean within 2 deg); landings <= 2.5 body weights; slide_y <= 40 cm per 30 s.
+#
+# RESULT, 60M steps (walk_normal_feet-1225-0916, final, scored 12/26/2026): the best walk so far in sim, NOT a full success.
+#     passes   up 118/120 on the floors (motion alone 71) and 230/240 with faults (129); both feet lift in 95-98% of swings;
+#              mean torso lean within 1 deg of upright; ~9 cm/s
+#     fails    landings 3.1-4.4 body weights; slide_y 65-116 cm per 30 s (worst at friction 0.3)
+#     partly   torso swing averages 19 deg, but 28% of episodes are over 20 (max 29; soft waist averages 26). The pelvis rolls more
+#              than under the motion alone (12.6 against 9.2 deg)
+#   Loose feet 2 -> 24 of 24, sensor off 7 -> 24, servo zeros off 7 -> 23. Weakest: all at once 18/24, bumps 21/24; most of those
+#   falls come in the first 2 s.
+# KNEE SERVOS, 12 robots with nothing else wrong, 12 s: joint_servo_map.yaml as it is (knees stop at -3 deg) 0/12 up, all down within
+# 3 s; -10 deg 0/12; -15 deg 9/12; -20 deg 12/12, the same as in training. With faults or a slippery floor -20 deg also matches
+# (48/54 against 49/54). Commands reach -26 deg, the joints -13.
+# BEFORE THE ROBOT CAN RUN IT: servos 7 and 11 allowed to -20 deg (EEPROM and map), and a Pi loop with the gait clock, the motion
+# and this observation; deploy_standing.py only takes the standing policy's 228 inputs.
 experiment:
   name: walk_normal_feet
   base: config/experiments/walk_quiet_lean.yaml
