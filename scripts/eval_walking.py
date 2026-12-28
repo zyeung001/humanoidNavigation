@@ -29,6 +29,10 @@ watch the video (scripts/walking_video.py).
 
 --friction repeats the test at each fixed friction coefficient (floor and robot contacts alike,
 walk_friction_range), whatever the run trained on: "works on any floor" is then measured.
+
+--faults adds one real-world problem at a time to an otherwise nominal robot (FAULTS below), then all of
+them: what is most likely to go wrong on the hardware. How big each one is, is a guess, except the feet
+(0.85 is the loose end of what was measured).
 """
 from __future__ import annotations
 
@@ -56,6 +60,36 @@ REC = {"com_y": "walk_com_y", "com_z": "walk_com_z", "roll": "walk_pelvis_roll",
        "sole_z_R": "walk_sole_z_R", "sole_z_L": "walk_sole_z_L"}
 
 
+# Nothing wrong: nominal masses, servos and feet, a stiff waist, floor 0.8. (Tiny, not 0, where 0 would drop the
+# critic's entry for it: a trained model's observation must keep its size.)
+NOMINAL = dict(domain_rand=False, actuator_rand=False, actuator_profile_jitter=0.0, flex_rand_range=[1.0, 1.0],
+               flex_damping_rand_range=[1.0, 1.0], residual_baseline_rand=0.0, bias_angvel=0.01,
+               waist_flex_rand_range=[10.0, 10.0], servo_zero_rand=1e-9, walk_friction_range=[0.8, 0.8])
+FAULTS = {
+    "nothing wrong": {},
+    "servo zeros off ~2 deg": dict(servo_zero_rand=0.035),
+    "soft waist": dict(waist_flex_rand_range=[2.0, 3.0]),
+    "loose feet": dict(flex_rand_range=[0.85, 0.9]),
+    "weak servos -20%": dict(actuator_rand=True, actuator_rand_range=[0.75, 0.85]),
+    "slow servos +30%": dict(eval_lag_scale=1.3),
+    "weights +-20%": dict(domain_rand=True, rand_friction_range=[1.0, 1.0]),
+    "sensor off": dict(bias_angvel=0.05, eval_imu_tilt_deg=2.5),
+    "bumps": dict(push_enabled=True, push_lin_vel=0.05, push_ang_vel=0.15),
+}
+FAULTS["all at once"] = dict(servo_zero_rand=0.0175, waist_flex_rand_range=[3.0, 50.0], flex_rand_range=[0.85, 1.45], domain_rand=True,
+                             actuator_rand=True, actuator_rand_range=[0.8, 1.1], actuator_profile_jitter=0.3, bias_angvel=0.03,
+                             eval_imu_tilt_deg=1.5, push_enabled=True, push_lin_vel=0.025, push_ang_vel=0.075,
+                             walk_friction_range=[0.4, 1.3])
+
+
+def crooked_imu(deg, seed):
+    """Rotation of an IMU mounted `deg` off level, about a horizontal axis that depends on the seed."""
+    a = 2.0 * np.pi * np.random.default_rng(seed).random()
+    x, y, t = np.cos(a), np.sin(a), np.radians(deg)
+    k = np.array([[0.0, 0.0, y], [0.0, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + np.sin(t) * k + (1.0 - np.cos(t)) * (k @ k)
+
+
 def seeded_reset(env, seed):
     """Start held-out episode `seed`, the same whatever ran before it. Twice, because a reset's first
     forward pass still runs on the LAST episode's randomised plant, and that trace grew to 2 cm of
@@ -67,18 +101,23 @@ def seeded_reset(env, seed):
 
 
 def run_episodes(cfg, policy, seeds, seconds):
+    cfg = dict(cfg)
+    tilt, lag = float(cfg.pop("eval_imu_tilt_deg", 0.0)), float(cfg.pop("eval_lag_scale", 1.0))
     with contextlib.redirect_stdout(io.StringIO()):
         # Falls only: a missed step (the v2 training termination) is read from the steps column,
         # so survival means the same thing for every config.
         env = make_real_walking_env(config=dict(cfg, debug_print_every=0, walk_missed_step_terminate=False))
+    env.actuator_lag_scale = lag
     out = []
     for s in seeds:
+        if tilt:
+            env.set_sensor_offsets(imu_rotation=crooked_imu(tilt, s))
         obs, info = seeded_reset(env, s)
         d = env.env.unwrapped.data
         x0 = float(d.subtree_com[0][0])
         fell = None
         rec = {k: [] for k in REC}
-        slide, swings, touch = np.zeros(2), [], []
+        slide, swings, touch, force = np.zeros(2), [], [], []
         steps = int(round(seconds / env._control_dt))
         for k in range(steps):
             obs, _, term, trunc, info = env.step(policy(obs))
@@ -87,11 +126,13 @@ def run_episodes(cfg, policy, seeds, seconds):
                     rec[name].append(info[key])
                 swings.append([info.get(f"walk_{w}_{f}", 0) for w in ("lifted", "swings") for f in "RL"])
                 touch.append(info.get("walk_feet_touch", 0.0))
+                force.append(info.get("walk_floor_force", np.nan))
                 slide += (info["walk_slide_x_m"], info["walk_slide_y_m"])
             if term:
                 fell = (k + 1) * env._control_dt
                 tail = int(round(1.0 / env._control_dt))     # the fall itself is not the gait
                 rec = {name: v[:-tail] for name, v in rec.items()}
+                force = force[:-tail]
                 swings = swings[:-tail]                      # a foot thrown up by a fall is not a step
                 break
             if trunc:
@@ -106,6 +147,8 @@ def run_episodes(cfg, policy, seeds, seconds):
                         slide_x_cm_per_30s=float(100 * slide[0] * 30.0 / max(t_up, 1e-6)),
                         slide_y_cm_per_30s=float(100 * slide[1] * 30.0 / max(t_up, 1e-6)),
                         feet_touch_pct=100.0 * float(np.mean(touch)) if touch else 0.0,
+                        landing_p99_bw=float(np.percentile(force, 99)) if force else float("nan"),
+                        torso_lean_mean_deg=float(np.degrees(np.mean(rec["torso_lean"]))) if rec["torso_lean"] else float("nan"),
                         **gait_metrics(rec, env.ref.period, env._control_dt), **lifted))
     return out
 
@@ -159,9 +202,15 @@ def summary(eps):
                 rear_progress_cm=round(100 * float(np.mean([e["rear_progress_m"] for e in eps])), 1),
                 **{k: _mean(eps, k) for k in
                    ("lifted_R_pct", "lifted_L_pct", "feet_touch_pct", "air_R_pct", "air_L_pct", "lift_R_cm", "lift_L_cm",
-                    "sway_cm", "bob_cm", "pelvis_roll_swing_deg", "torso_lean_swing_deg", "torso_lean_rate_p95_dps", "torso_rate_p95_dps",
+                    "sway_cm", "bob_cm", "pelvis_roll_swing_deg", "torso_lean_swing_deg", "torso_lean_mean_deg", "torso_lean_rate_p95_dps", "landing_p99_bw", "torso_rate_p95_dps",
                     "waist_roll_swing_deg", "waist_pitch_swing_deg", "slide_x_cm_per_30s", "slide_y_cm_per_30s")},
                 falls_s=[round(e["fell_s"], 1) for e in eps if e["fell_s"] is not None])
+
+
+def fault_line(eps):
+    s = summary(eps)
+    return (f"{s['survived']:>6} | {s['lifted_R_pct'] or 0:3.0f}/{s['lifted_L_pct'] or 0:3.0f} | "
+            f"{s['torso_lean_swing_deg'] or 0:3.0f} | {s['landing_p99_bw'] or 0:.1f}")
 
 
 def main():
@@ -176,6 +225,7 @@ def main():
     p.add_argument("--seconds", type=float, default=30.0)
     p.add_argument("--friction", type=float, nargs="+",
                    help="repeat at each fixed contact friction coefficient (e.g. 0.3 0.5 0.8 1.2 1.5)")
+    p.add_argument("--faults", action="store_true", help="one real-world problem at a time, then all (one line each)")
     p.add_argument("--workers", type=int, default=max(1, min(8, (os.cpu_count() or 2) - 2)),
                    help="episodes run in this many processes (same results for any number)")
     p.add_argument("--no-baseline", action="store_true", help="skip the zero-action episodes")
@@ -194,6 +244,18 @@ def main():
     who = {} if (a.no_baseline and a.run) else {base: None}
     if a.run:
         who[f"{run.name}@{a.which}"] = (str(run), a.which)
+    if a.faults:
+        tests = {t: {**cfg, **NOMINAL, **over} for t, over in FAULTS.items()}
+        done = run_all({(t, n): (c, src, seeds, a.seconds) for t, c in tests.items() for n, src in who.items()}, a.workers)
+        print("up of all | feet lift R/L % | torso swing deg | landing x weight")
+        for t in tests:
+            print(f"{t:>24}: " + "   ".join(f"{n}: " + fault_line(done[(t, n)]) for n in who))
+        for n in who:
+            eps = [e for t in tests for e in done[(t, n)]]
+            print(f"TOTAL {n}: {sum(e['fell_s'] is None for e in eps)}/{len(eps)} up")
+        if a.out:
+            Path(a.out).write_text(json.dumps({t: {n: done[(t, n)] for n in who} for t in tests}, indent=1))
+        return
     mus = a.friction or [None]
     jobs = {(mu, name): (cfg if mu is None else dict(cfg, walk_friction_range=[mu, mu]), src, seeds, a.seconds)
             for mu in mus for name, src in who.items()}

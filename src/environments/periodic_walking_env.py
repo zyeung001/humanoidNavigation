@@ -58,6 +58,7 @@ DEFAULTS = dict(
     action_rate=0.5, saturation=0.5,
     torso_lean=0.0, torso_lean_free_deg=18.0,  # the chest's sideways lean in the world beyond the free band, rad^2
     torso_lean_rate=0.0,                     # ... and how fast it leans, (rad/s)^2 (torso_rate is the PELVIS)
+    landing=0.0, landing_free=1.5,           # floor force on both feet beyond this many body weights, squared
     touch=1.0,                               # the feet pressing on each other (inward soles, 20 mm apart)
     fall=10.0,
     cap=1.0,                                 # no single cost exceeds this per step
@@ -79,7 +80,7 @@ def periodic_terms(m: dict, w: dict) -> dict:
 
     m: swing (2,) weights, load (2,) share of body weight, sole_z (2,), lift_quality 0..1,
        speed, lateral_speed, step_gain (2,) m, tilt_cos, roll, sway, bob (m), slip (m/s),
-       heading, torso_rate2, waist_rate2, posture2, action_rate2, saturation2, touch (0/1, feet in contact), on (gait running)."""
+       heading, torso_rate2, waist_rate2, posture2, action_rate2, saturation2, touch (0/1, feet in contact), torso_lean, torso_lean_rate, on (gait running)."""
     on, cap = float(m["on"]), w["cap"]
     s = np.asarray(m["swing"]) * on
     z = np.asarray(m["sole_z"])
@@ -107,6 +108,7 @@ def periodic_terms(m: dict, w: dict) -> dict:
         "saturation": w["saturation"] * m["saturation2"],
         "touch": w["touch"] * float(m.get("touch", 0.0)),
         "torso_lean": w["torso_lean"] * on * beyond(m.get("torso_lean", 0.0), np.radians(w["torso_lean_free_deg"]), 1.0),
+        "landing": w["landing"] * on * max(float(np.sum(m["load"])) - w["landing_free"], 0.0) ** 2,
         "torso_lean_rate": w["torso_lean_rate"] * on * m.get("torso_lean_rate", 0.0) ** 2,
     }
     return {
@@ -164,14 +166,15 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self.swing_log = SwingLog(cfg.get("walk_lift_m", 0.005))
         self._phase0 = 0.0
         self._foot_ids = np.sort(list(self.model_spec.foot_body_ids)[:2])
-        self._priv_waist = False
+        self._priv_waist = self._priv_zero = False
         self._gait_lag_s = 0.0                      # nothing to trail: the clock is the gait
         m = self.env.unwrapped.model
         self._weight_n = float(m.body_subtreemass[1] * abs(m.opt.gravity[2]))
         self._quiet_joints = np.array([1, 5] + list(range(8, 17)))      # hip yaws, waist, arms
         if self.privileged_critic:                  # what this reward reads and the actor cannot
             self._priv_waist = bool(self.waist_flex_rand_range)     # the waist's stiffness, when it varies
-            extra = PRIV_EXTRA + int(self._priv_waist)
+            self._priv_zero = self.servo_zero_rand > 0.0            # and how far off each servo's zero is
+            extra = PRIV_EXTRA + int(self._priv_waist) + (len(self._servo_zero) if self._priv_zero else 0)
             self.privileged_dim += extra
             self.walking_obs_dim += extra
             self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
@@ -236,6 +239,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         mu = 1.0 if self.friction is None else self.friction
         return np.concatenate([super()._privileged_state(), 5.0 * com_vel, 50.0 * self.sole_heights(),
                                self.foot_loads(), [mu],
+                               10.0 * self._servo_zero if getattr(self, "_priv_zero", False) else [],
                                [np.log(self._waist_flex_scale)] if getattr(self, "_priv_waist", False) else []]).astype(np.float32)
 
     def reset(self, seed: Optional[int] = None):
@@ -297,7 +301,7 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self._last_reward_terms = {k: float(v) for k, v in terms.items()}
         info.update(self.gait_info(g))
         sl = self.swing_log
-        info.update({"walk_feet_touch": float(touching), "walk_speed_ema": float(self._v_ema[0]),
+        info.update({"walk_feet_touch": float(touching), "walk_floor_force": float(load.sum()), "walk_speed_ema": float(self._v_ema[0]),
                      "walk_swings_R": int(sl.swings[0]), "walk_swings_L": int(sl.swings[1]),
                      "walk_lifted_R": int(sl.lifted[0]), "walk_lifted_L": int(sl.lifted[1])})
         return float(sum(terms.values())), cause is not None
