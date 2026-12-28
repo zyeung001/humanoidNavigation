@@ -19,6 +19,14 @@ Defaults match the deployed model:
   python scripts/deploy/deploy_standing.py --dry-run     # no hardware: load+predict once, print
   python scripts/deploy/deploy_standing.py               # closed loop on the Pi
 
+WALKING. A bundle that carries a gait (export_policy.py on a walking run) switches walking on by itself:
+stand on the gait's own pose for --stand-secs, walk --walk-secs, stand again until Ctrl-C (which ramps and
+releases: hold the robot first). Clock, motion, tilt filter and command order are in walk_control.py; the
+loop, the safety cuts and the recording are the ones below. Order on hardware, robot HANGING for the first two:
+  --policy-npz models/walk.npz --motion-only --gait-speed 0.25    the motion alone, slowly
+  --policy-npz models/walk.npz --motion-only                      at full speed
+  --policy-npz models/walk.npz                                    on the floor, on a slack safety line
+
 Every hardware run is RECORDED by default (frame_log.py, schema 2): logs/<time>_standing.csv
 plus .meta.json (config, md5 of every file that shaped the run, gyro bias, host) and
 .console.txt (everything printed). --no-log turns it off; --dry-run never logs.
@@ -276,6 +284,13 @@ def main():
                    help="refuse to drive joints whose sign is not bench-verified")
     p.add_argument("--imu-calib", default=str(ROOT / "config" / "imu_calib.yaml"),
                    help="YAML with axis_remap (raw IMU axes -> pelvis/base frame). Identity if missing.")
+    w = p.add_argument_group("walking (only with a walking bundle)")
+    w.add_argument("--stand-secs", type=float, default=3.0, help="stand this long before the first step")
+    w.add_argument("--walk-secs", type=float, default=5.0, help="then walk this long, then stand until Ctrl-C")
+    w.add_argument("--motion-only", action="store_true",
+                   help="play the stepping motion with no network and no feedback. For a robot HANGING with its "
+                        "feet off the floor: on the floor it would fall")
+    w.add_argument("--gait-speed", type=float, default=1.0, help="with --motion-only: 0.25 = four times slower")
     p.add_argument("--dry-run", action="store_true", help="no hardware: load, predict once with zero sensors, print")
     args = p.parse_args()
 
@@ -302,11 +317,35 @@ def main():
         print(msg)
 
     # ---- load policy (numpy bundle OR torch/SB3) ----
+    walk = None         # the WalkGait of a walking bundle
     prior_term = None   # frame -> command offset, for a policy trained over a feedback prior
     if args.policy_npz:
         from numpy_policy import NumpyPolicy  # noqa: E402
         npol = NumpyPolicy.load(args.policy_npz)
-        assert npol.obs_dim == OBS_DIM, f"npz obs_dim {npol.obs_dim} != {OBS_DIM}"
+        want_dim = OBS_DIM
+        if npol.gait is not None:
+            import walk_control as wc  # noqa: E402
+            want_dim += wc.PHASE_DIM
+            walk = wc.WalkGait(**{k[len("gait_"):]: v for k, v in npol.gait.items()})
+            refused = [f for f, on in (
+                ("--residual-config", args.residual_config), ("--trim", args.trim), ("--posture", args.posture),
+                ("--hold-pose", args.hold_pose), ("--freeze-after", args.freeze_after), ("--lean-back", args.lean_back),
+                ("--zero-angvel", args.zero_angvel), ("--zero-jvel", args.zero_jvel)) if on]
+            if refused:
+                print(f"{', '.join(refused)}: for standing only; a walking bundle carries its own pose, motion and "
+                      "limits -- aborting.")
+                return
+            if abs(args.tau - walk.tau) > 1e-6 or abs(args.hz - walk.hz) > 1e-6:
+                print(f"this walk trained at --tau {walk.tau:g} --hz {walk.hz:g}, not {args.tau:g} / {args.hz:g} -- aborting.")
+                return
+            if args.gait_speed != 1.0 and not args.motion_only:
+                print("--gait-speed only works with --motion-only: the policy balances at the trained speed -- aborting.")
+                return
+            args.jvel_alpha, args.jvel_clamp, args.angvel_alpha = wc.JVEL_ALPHA, wc.JVEL_CLAMP, 1.0
+        elif args.motion_only or args.gait_speed != 1.0:
+            print("--motion-only / --gait-speed need a walking bundle -- aborting.")
+            return
+        assert npol.obs_dim == want_dim, f"npz obs_dim {npol.obs_dim} != {want_dim}"
         infer = npol.predict  # raw obs -> action; normalization baked in
         print(f"Policy: NumPy bundle {args.policy_npz} (no torch/SB3, obs_dim={npol.obs_dim})")
         if npol.prior_gain is not None:
@@ -327,6 +366,13 @@ def main():
 
     builder = ObsBuilder(m, dt, jvel_alpha=args.jvel_alpha, jvel_clamp=args.jvel_clamp,
                          zero_jvel=args.zero_jvel)
+
+    walker = tilt = None
+    if walk is not None:
+        tilt = wc.TiltFilter()
+        walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only)
+        print(f"WALKING: stand {args.stand_secs:g} s, walk {args.walk_secs:g} s, stand. {walk.period:g} s step cycle"
+              + (f" at x{args.gait_speed:g}" if args.gait_speed != 1.0 else "") + ", right foot first." + ("  MOTION ONLY: no balance, the robot must HANG." if args.motion_only else ""))
 
     res_lo = res_hi = None
     res_baseline = None
@@ -408,6 +454,24 @@ def main():
         builder.last_action = applied
         return m.rad_to_units(applied), applied
 
+    def walk_units(proj_grav, ang_vel, jpos, gait_time):
+        units, applied = walker.step(proj_grav, ang_vel, jpos, gait_time)
+        law_state["q_prior"] = walker.q_prior
+        return units, applied
+
+    if args.dry_run and walker is not None:
+        pg, av = np.array([0, 0, -1], dtype=np.float32), np.zeros(3, dtype=np.float32)
+        lo, hi = np.full(NJ, 9999), np.full(NJ, -9999)
+        for k in range(int(3 * walk.period / dt)):      # joints held at the stance: the wiring, not the walk
+            units, applied = walk_units(pg, av, walk.baseline - m.default_joint_pos, k * dt)
+            lo, hi = np.minimum(lo, units), np.maximum(hi, units)
+        print("\n[dry-run] servo units commanded over three step cycles, and what the servo must allow:")
+        for i in range(NJ):
+            print(f"  {m.joints[i].dof:<18} servo {m.servo_ids[i]:2d}: {lo[i]:4d}..{hi[i]:4d}   "
+                  f"within {m.lim_lo[i]:.0f}..{m.lim_hi[i]:.0f}")
+        print("\n[dry-run] OK: walking bundle + map wired correctly. No hardware touched.")
+        return
+
     if args.dry_run:
         pg = np.array([0, 0, -1], dtype=np.float32)   # perfectly upright
         av = np.zeros(3, dtype=np.float32)
@@ -436,6 +500,15 @@ def main():
     if bus.telemetry:
         bus.check_telemetry(m.servo_ids)      # torque is still off; falls back loudly if needed
     imu = IMU(axis_remap=axis_remap).connect()
+    if walker is not None:
+        # Before torque: a servo clips a command past its own limits without a word (0 of 12 stay up in sim).
+        narrow = wc.narrow_servos(m, {int(s): bus.read_angle_limits(s) for s in m.servo_ids})
+        if narrow:
+            print("NOT WALKING: these servos would silently cut the motion short:\n  " + "\n  ".join(narrow)
+                  + "\nRun scripts/deploy/set_cad_limits.py first. Torque was never switched on.")
+            bus.close()
+            imu.close()
+            return
     if args.fsr_layout and not args.log_fsr and log_path is not None:
         print(f"[log] --fsr-layout given: sampling the FSRs as if --log-fsr ({args.fsr_layout})")
         args.log_fsr = True
@@ -451,7 +524,8 @@ def main():
         if args.log_fsr:
             fsr_chans, fsr_layout = resolve_fsr(args.fsr_channels, args.fsr_layout)
             fsr = FsrSampler(channels=fsr_chans)
-        mode = ("hold_pose" if args.hold_pose else
+        mode = (("walk_motion_only" if args.motion_only else "walk") if walker is not None else
+                "hold_pose" if args.hold_pose else
                 "freeze_after" if args.freeze_after else "closed_loop")
         # Without FSRs the default two fsr_v columns are still written (NaN), as in schema 1.
         logger = FrameLogger(log_path, dofs, n_fsr=len(fsr.channels) if fsr else 2, meta={
@@ -473,6 +547,11 @@ def main():
             "prior_deadband": (None if prior_term is None or npol.prior_deadband is None
                                else npol.prior_deadband.tolist()),
             "posture": None if posture is None else pcfg,
+            "walk": None if walk is None else {
+                "period_s": walk.period, "stand_s": args.stand_secs, "walk_s": args.walk_secs,
+                "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s,
+                "baseline": walk.baseline.tolist(), "clamp": walk.clamp.tolist(),
+                "gait_start_t_wall": None},     # filled in at the first step: phase = (t_wall - it) / period
             # File hashes, not just a git SHA: the Pi is synced by scp, so the SHA can
             # describe a tree that is not what ran. These identify what actually ran --
             # including this script and every deploy module it imports.
@@ -531,7 +610,7 @@ def main():
         u = bus.read_all(m.servo_ids)
         return np.where(np.isfinite(u), u, np.asarray(fallback, dtype=float))
 
-    pg_state = {"g": None}   # EMA-filtered projected gravity (closure state)
+    pg_state = {"g": None, "t": None}   # filtered projected gravity + when (closure state)
     av_state = {"w": None}   # EMA-filtered angular velocity (closure state)
     raw_state = {"units": np.full(NJ, np.nan)}   # last raw encoder read, for the frame log
 
@@ -547,6 +626,12 @@ def main():
         else:
             av_state["w"] = ((1.0 - aw) * av_state["w"] + aw * av).astype(np.float32)
         av = av_state["w"]
+        if tilt is not None:
+            # Walking jolts the accelerometer at every landing; see TiltFilter.
+            now = time.monotonic()
+            step_s = dt if pg_state["t"] is None else min(max(now - pg_state["t"], 0.0), 0.1)
+            pg_state["g"], pg_state["t"] = tilt.update(imu.last_accel_g, av, step_s), now
+            return pg_state["g"], av, read_joints()
         # EMA low-pass proj_grav and renormalize. The accelerometer reports specific force
         # (gravity - linear accel), so the robot's own motion swings the measured "gravity"
         # direction; gravity is quasi-static while standing, so smoothing rejects that
@@ -558,12 +643,13 @@ def main():
             g = (1.0 - a) * pg_state["g"] + a * pg
             n = np.linalg.norm(g)
             pg_state["g"] = (g / n).astype(np.float32) if n > 1e-6 else g.astype(np.float32)
-        pg = pg_state["g"]
+        return pg_state["g"], av, read_joints()
+
+    def read_joints():
         units = bus.read_all(m.servo_ids)
         raw_state["units"] = units          # rawest thing on the bus; the frame log stores this
         abs_rad = m.units_to_rad(units)                    # absolute joint angles (sim, 0=straight)
-        jpos = (abs_rad - m.default_joint_pos).astype(np.float32)
-        return pg, av, jpos
+        return (abs_rad - m.default_joint_pos).astype(np.float32)
 
     nan_j = np.full(NJ, np.nan, dtype=np.float32)
 
@@ -614,7 +700,9 @@ def main():
     # RESIDUAL mode: ramp to the BASELINE pose instead -- the measured settled attractor of the
     # post-mass-fix model is NOT straight (e.g. one knee at -0.5 rad), so ramping to straight
     # started every run off-attractor and the policy lurched toward its real stance.
-    if res_baseline is not None:
+    if walk is not None:
+        home_units = m.rad_to_units(walk.baseline)      # the pose the walk starts from and returns to
+    elif res_baseline is not None:
         home_units = np.clip(m.rad_to_units(res_baseline), m.lim_lo, m.lim_hi)
     else:
         home_units = m.rad_to_units(np.zeros(m.n, dtype=np.float32))
@@ -649,6 +737,8 @@ def main():
             # 9/24-9/26 a bad one was the whole story -- so the log keeps it.
             logger.update_meta(gyro_bias=[float(v) for v in imu.gyro_bias])
 
+        if tilt is not None:
+            tilt.g = None               # start from the accelerometer while the robot is still at rest
         # warm up history with real frames at rest
         for _ in range(HISTORY):
             pg, av, jpos = read_sensors()
@@ -735,6 +825,15 @@ def main():
         posture_announced = False
         prev_units = home_units.copy().astype(float)
         prev_applied = builder.last_action.copy()
+        # When the first step starts. Real time, so a late frame does not slow the gait; monotonic, because the Pi has
+        # no clock battery and a network time sync in mid-walk would jump the step.
+        gait_t0 = None
+        walk_state = "stand"
+        if walker is not None:
+            if logger is not None:
+                logger.update_meta(walk={**logger.meta["walk"], "gait_start_t_wall": time.time() + args.stand_secs})
+            gait_t0 = time.monotonic() + args.stand_secs
+            print(f"[walk] first step in {args.stand_secs:g} s", flush=True)
         tilt_bad = 0
         step = 0
         frozen_units = None   # set once --freeze-after fires; held thereafter
@@ -781,7 +880,16 @@ def main():
                 applied = prev_applied   # keep debug readout sane
                 law_state["q_prior"] = None   # frozen: no law runs
             else:
-                units, applied = predict_units(pg, av, jpos)
+                if walker is None:
+                    units, applied = predict_units(pg, av, jpos)
+                else:
+                    since = time.monotonic() - gait_t0
+                    now_state = "stand" if since < 0 else "walk" if since < args.walk_secs else "stopped"
+                    if now_state != walk_state:
+                        print("[walk] WALKING" if now_state == "walk" else
+                              "[walk] standing again: take hold of the robot, then Ctrl-C", flush=True)
+                        walk_state = now_state
+                    units, applied = walk_units(pg, av, jpos, since * args.gait_speed if now_state == "walk" else -1.0)
                 # per-step move clamp (rate limit), then write
                 units = np.clip(units, prev_units - step_cap, prev_units + step_cap)
                 units = np.clip(units, m.lim_lo, m.lim_hi).round().astype(int)

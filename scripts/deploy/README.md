@@ -12,6 +12,8 @@ All files here run **on the Pi** except the `--dry-run` paths, which run anywher
 | `deploy_standing.py` | The closed-loop inference loop. |
 | `export_policy.py` | **Dev box only:** dump the SB3 policy + vecnorm stats to a torch-free `.npz`. |
 | `numpy_policy.py` | Pure-NumPy inference for the `.npz` (no torch/SB3/pickle). |
+| `set_cad_limits.py` | Leg and waist servo limits from the 3D model: servos and map together, with backup and undo. |
+| `walk_control.py` | Walking: step clock + motion, tilt filter (gyro + accelerometer), command order. Used when the bundle carries a gait. |
 | `frame_log.py` | Run recording (schema 2): per-frame CSV + `.meta.json` + `.console.txt`, FSR sampling over several ADS1115 boards. |
 | `pose_sweep.py` | Measure the pose the robot balances in (CoP vs trim); records its live phase like `deploy_standing.py`. |
 | `events.py` | Operator event markers: single keys on the SSH terminal -> `<stem>.events.jsonl`, plus the after-run "what did you see?". |
@@ -35,7 +37,7 @@ loading the `.zip` + `.pkl` (needs torch+SB3). The `.npz` is gitignored — `scp
 ## Bundle format: `requires` (fail loud, never drop a feature)
 `numpy_policy.py` and the `.npz` reach the Pi separately, so they drift. Every bundle written by
 `export_policy.py` carries `format_version` (2) and `requires`: the runtime features its optional
-keys need (`feedback_prior` = `prior_gain`, `prior_deadband` = `prior_deadband`). `NumpyPolicy.load`
+keys need (`feedback_prior` = `prior_gain`, `prior_deadband` = `prior_deadband`, `walk_gait` = the `gait_*` keys). `NumpyPolicy.load`
 raises `BundleError` -- naming the feature or key and telling you to sync `numpy_policy.py` -- when
 the bundle requires a feature not in `SUPPORTED_FEATURES`, contains a key this version does not
 understand (bundles from before `requires`), or is a newer format. Old bundles whose keys are all
@@ -59,6 +61,29 @@ release the servos: `python scripts/robot_run.py stop` sends the Ctrl-C from any
 5. **First closed loop, supported/hanging:**
    `python scripts/deploy/deploy_standing.py --require-verified`
    — refuses to run until every sign is bench-verified.
+
+## Walking
+Export with the run's own `model.zip` / `vecnorm.pkl`; the config beside them supplies the gait. A bundle with a
+gait makes `deploy_standing.py` stand `--stand-secs` (3), walk `--walk-secs` (5), then stand until Ctrl-C.
+Standing bundles run exactly as before. Do these in order, and stop at the first one that looks wrong:
+
+0. **Servo limits, once.** The walk bends the knees 20 deg backward past straight, and the servos stop at straight
+   until this has run on the Pi (robot supported, its torque goes off):
+   `python3 scripts/deploy/set_cad_limits.py` shows the change, `--write` makes it, `--restore <file>` undoes it.
+   It gives the legs and waist the 3D model's limits, in the servos and in `joint_servo_map.yaml` together, and leaves
+   the arms alone. The model knows nothing about cables: bend each joint you will use by hand first, torque off.
+   A walking bundle refuses to start while either is too narrow.
+   STANDING CHANGES TOO: the knee law may then bend a knee 11 deg backward to catch a push, where the October runs
+   stopped at 3. Hold the robot on the first standing run after this.
+1. **Hanging, slow:** `--motion-only --gait-speed 0.25`: the motion alone, no balance. Right foot first; arms move OUT.
+2. **Hanging, full speed:** `--motion-only`. Check the loop still runs at 40 Hz and the joints follow in the log.
+3. **Floor, slack safety line, someone holding it:** no extra flags. Keep it STILL while the gyro calibrates: a
+   wrong gyro zero reads as a lean that is not there. Take hold of it before Ctrl-C.
+
+Before step 3, tip the robot left by hand and check the log: `pg_y` must go positive.
+Score a bundle through this code, not only the network: `scripts/eval_walking.py --run ... --npz ...`.
+On 12/28 `walk_normal_feet` stayed up through stand 3 s, walk 5 s, stand 6 s in 33 of 48 on mixed floors and 42 of 48
+with nothing wrong, in sim: on the floor, someone must be ready to catch it.
 
 ## What is trustworthy now vs. needs the bench
 - **Solid (from MJCF + tested memories):** all leg + waist DOF/servo mapping; the 4 hinge signs

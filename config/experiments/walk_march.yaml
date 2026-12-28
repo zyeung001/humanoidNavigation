@@ -38,6 +38,7 @@ experiment:
 overrides:
   standing:
     walk_reference: config/gaits/march_v1.npz
+    joint_map: config/archive/joint_servo_map_30deg.yaml   # the limits it trained with (widened 12/28)
     clip_to_servo_limits: true
     #               R_roll yaw pitch knee L_roll yaw pitch knee W_roll W_pitch W_yaw  arms x6
     residual_clamp: [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.1, 0.1, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2]

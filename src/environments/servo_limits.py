@@ -2,9 +2,9 @@
 
 On the robot, scripts/deploy/sim_real_map.py turns every command into servo units and clips it
 to that joint's `servo_limit` in config/joint_servo_map.yaml (after clipping to its sim_range).
-The MJCF joint ranges are wider than those limits in places -- the knees are +-90 deg in sim but
-can only be commanded to about -3 deg (straight) on the robot, the waist roll +35 in sim against
-+22 -- so a policy trained without this clip can lean on commands the robot will never carry
+The older MJCF joint ranges are wider than the limits the robot had until 12/28 (kept in
+config/archive/joint_servo_map_30deg.yaml): the knees +-90 deg in sim but only about -3 deg
+(straight) on the robot, the waist roll +35 in sim against +22. So a policy trained without this clip can lean on commands the robot will never carry
 out. Measured 11/17 on walk_step_to_v4 @50M: knees hyperextended to -13 deg ~46% of the time,
 waist roll past +22 deg 14% of the time. StandingEnv applies these limits when
 `clip_to_servo_limits` is set.

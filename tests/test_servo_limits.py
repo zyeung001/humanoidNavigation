@@ -8,7 +8,7 @@ import numpy as np
 
 from src.environments.servo_limits import real_command_limits
 
-MAP = "config/joint_servo_map.yaml"
+MAP = "config/archive/joint_servo_map_30deg.yaml"     # the narrow limits: the ones a clip shows up on
 
 
 def test_limits_match_the_deploy_conversion():
@@ -34,7 +34,7 @@ def test_env_clips_commands_to_the_real_limits():
     from src.environments.real_walking_env import make_real_walking_env
     from src.training.experiment import load_experiment
     cfg = load_experiment("config/experiments/walk_step_to.yaml").task_cfg("standing")
-    cfg.update(debug_print_every=0, clip_to_servo_limits=True, residual_clamp=3.0,
+    cfg.update(debug_print_every=0, clip_to_servo_limits=True, joint_map=MAP, residual_clamp=3.0,
                feedback_prior=None, enable_action_smoothing=False)
     with contextlib.redirect_stdout(io.StringIO()):
         e = make_real_walking_env(config=cfg)
