@@ -129,6 +129,18 @@ class StandingEnv(gym.Wrapper):
         self.flex_rand_range = self.cfg.get('flex_rand_range', None)
         self.flex_damping_rand_range = self.cfg.get('flex_damping_rand_range', None)
         self._flex_dofs = None
+        # Waist-flex randomization: scale the passive waist spring (waist_flex_roll_j), drawn LOG-uniform per
+        # episode, damping with its square root. WHY (12/24): walk_inward_sole walked by timing its torso to the one
+        # modelled spring (27 of 40 up; 7 with it 1.5x stiffer, 0 at 4x), and nobody knows the real one: it was
+        # fitted before the bracket was reprinted. flex_rand_range does not reach it (feet only).
+        self.waist_flex_rand_range = self.cfg.get('waist_flex_rand_range', None)
+        self._waist_flex_scale = 1.0
+        self._waist_flex_nominal = None
+        # Servo zeros measured a little off: every joint really stands this far (rad, 1 sd, drawn per episode, cut at
+        # 2.5 sd) from where it was sent, and its encoder, zeroed at the same wrong place, reports the angle it was sent.
+        # So the policy never sees it. residual_baseline_rand is not this: it only moves the policy's box.
+        self.servo_zero_rand = float(self.cfg.get('servo_zero_rand', 0.0))
+        self._servo_zero = np.zeros(17, dtype=np.float32)
 
         # Actuator LAG model: the dominant sim2real gap for the real robot. Bench step-response
         # (scripts/deploy/servo_step_response.py) measured the SCS servos at ~50 ms dead time +
@@ -303,6 +315,19 @@ class StandingEnv(gym.Wrapper):
         # on-robot baseline trims (deploy --trim) in-distribution. 0.0 = off.
         self.residual_baseline_rand = float(self.cfg.get('residual_baseline_rand', 0.0))
         self._res_base_ep = self.residual_baseline.copy()
+
+        # Where commands are clipped: the actuator ctrlrange, and with clip_to_servo_limits
+        # also the REAL servo limits the deploy map clips to (servo_limits.py). Off = the
+        # ctrlrange only, byte-identical to before.
+        self._cmd_lo = self.env.action_space.low.astype(np.float32).copy()
+        self._cmd_hi = self.env.action_space.high.astype(np.float32).copy()
+        if self.cfg.get('clip_to_servo_limits', False):
+            from .servo_limits import real_command_limits
+            lo, hi = real_command_limits(self.cfg.get("joint_map", "config/joint_servo_map.yaml"),
+                                         int(self.env.action_space.shape[0]))
+            self._cmd_lo = np.maximum(self._cmd_lo, lo)
+            self._cmd_hi = np.minimum(self._cmd_hi, hi)
+            print(f"  Commands clipped to the real servo limits ({self.cfg.get('joint_map', 'config/joint_servo_map.yaml')})")
 
         # WIDE ACTION SPACE: expose a +-pi Box to the learner instead of the actuator
         # ctrlrange, so SB3 stops clipping actions before this env ever sees them.
@@ -548,6 +573,21 @@ class StandingEnv(gym.Wrapper):
                 m.dof_damping[m.jnt_dofadr[js]] = c0 * cs
                 self._flex_scale = (float(ks), float(cs))
 
+        if self.waist_flex_rand_range:
+            m = self.env.unwrapped.model
+            if self._waist_flex_nominal is None:
+                j = m.joint("waist_flex_roll_j").id             # KeyError: this model has no waist flex
+                self._waist_flex_nominal = (j, float(m.jnt_stiffness[j]), float(m.dof_damping[m.jnt_dofadr[j]]))
+            j, k0, c0 = self._waist_flex_nominal
+            lo, hi = self.waist_flex_rand_range
+            self._waist_flex_scale = float(np.exp(np.random.uniform(np.log(lo), np.log(hi))))
+            m.jnt_stiffness[j] = k0 * self._waist_flex_scale
+            m.dof_damping[m.jnt_dofadr[j]] = c0 * np.sqrt(self._waist_flex_scale)
+
+        if self.servo_zero_rand > 0.0:
+            n = int(self.env.action_space.shape[0])
+            self._servo_zero = (self.servo_zero_rand * np.clip(np.random.standard_normal(n), -2.5, 2.5)).astype(np.float32)
+
         # Actuator-gain randomization: scale each position servo's kp/kv per episode, relative
         # to nominal (captured once). gainprm[:,0]=kp, biasprm[:,1]=-kp, biasprm[:,2]=-kv.
         if self.actuator_rand:
@@ -704,6 +744,9 @@ class StandingEnv(gym.Wrapper):
         # reward charges for control/rate. The ACTUATOR, however, receives the lagged signal so
         # the resulting joint motion (and thus the jpos obs) trails the command like a real servo.
         actuator_action = self._apply_actuator_lag(proc_action) if self.actuator_lag else proc_action
+        if self.servo_zero_rand > 0.0:
+            actuator_action = np.clip(actuator_action + self._servo_zero, self.env.action_space.low,
+                                      self.env.action_space.high).astype(np.float32)
         observation, base_reward, terminated, truncated, info = self.env.step(actuator_action)
         self.current_step += 1
         
@@ -986,7 +1029,7 @@ class StandingEnv(gym.Wrapper):
         # without it an elbow asked for -0.69 would be clamped to -0.2 by the residual box
         # and carried into last_action, while the robot clamps it to 0 at the stop -- the
         # two would feed the policy different observations for the same command.
-        low, high = self.env.action_space.low, self.env.action_space.high
+        low, high = self._cmd_lo, self._cmd_hi
         action = np.clip(action, low, high)
         if np.any(self.residual_clamp > 0.0):
             action = np.clip(action, self._res_base_ep - self.residual_clamp,
@@ -1014,8 +1057,7 @@ class StandingEnv(gym.Wrapper):
             tau = np.clip(self.action_smoothing_tau, 0.0, 1.0)
             action = (1.0 - tau) * self.prev_action + tau * action
 
-        low, high = self.env.action_space.low, self.env.action_space.high
-        action = np.clip(action, low, high)
+        action = np.clip(action, self._cmd_lo, self._cmd_hi)
         self.prev_action = action.copy()
         return action
 
@@ -1209,6 +1251,8 @@ class StandingEnv(gym.Wrapper):
         base_ang_vel = np.asarray(data.qvel[3:6], dtype=np.float32)
         # joint angles relative to home pose (encoder-minus-home on hardware)
         jpos = np.asarray(data.qpos[self.act_qposadr], dtype=np.float32) - self.default_joint_pos
+        if self.servo_zero_rand > 0.0:
+            jpos = jpos - self._servo_zero               # the encoder shares the servo's wrong zero
         # joint velocities (finite-difference of encoders on hardware)
         jvel = np.asarray(data.qvel[self.act_dofadr], dtype=np.float32)
         # last applied (smoothed) action

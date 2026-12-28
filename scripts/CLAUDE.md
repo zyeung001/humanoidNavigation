@@ -77,6 +77,35 @@ reads results. The old `models/standing/scoreboard.csv` (9/19 harness) is histor
 are not comparable with the new score. `gate_standing_kick.py` is superseded (binary, every
 model passed it).
 
+### `eval_walking.py` / `build_walk_reference.py` — real-robot walking
+
+```bash
+python scripts/eval_walking.py --run runs/<walk run>          # policy vs reference alone, paired
+python scripts/eval_walking.py --config config/experiments/walk_step_to.yaml   # reference alone
+python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2.yaml     --steps config/gaits/step_R_fwd.npy config/gaits/step_L_slide_after_R.npy --hold-s 1.0     --out config/gaits/step_to_v1.npz
+```
+
+- `eval_walking.py`: held-out seeds (777000+), 30 s each, the run's own randomisation. It reports
+  the share that stays up, distance, speed and fall times, plus the paired difference. The
+  reference alone: 2/24 up, falls mostly at 12-13 s (the second right step). It also counts the
+  right/left steps landed per episode and the rear foot's progress: survival alone can hide a
+  policy that slides instead of stepping. `--friction 0.3 0.5 0.8 1.2 1.5` repeats it per floor.
+  Torso columns (p95 body rate, waist roll/pitch swing) catch a gait that walks by swinging the
+  upper body. `build_walk_reference.py --servo-limits` replays with the real servo limits.
+- **Judge a gait by its video plus sway / bob / slide / lifted, never by survival alone**: the user
+  rejected three gaits that stayed up on ~105 of 120. `sway_cm` and `bob_cm` are p5-p95 about a
+  mean of whole gait cycles (3 s or more); `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
+  Episodes run in `--workers` processes with the same results for any number; `--no-baseline` skips
+  the zero-action half.
+- `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
+  real time, side view + a front view that does not follow sway or bob, with a strip of scheduled
+  vs real foot lift. `validation_video.py` cannot film walking (it builds the standing env).
+- `build_periodic_reference.py`: the same for `walk_gait: periodic`. Shifts a found one-cycle motion ahead of the
+  clock until its lifts land in the swing windows (the servos lag ~0.2-0.3 s), clips it to the servo limits.
+- `build_walk_reference.py`: joins step command sequences into one cycle, then replays it open-loop
+  in the suite's `quiet` env, after a 3 s settle on the standing pose, to record the sole heights
+  and advance. It refuses to save a cycle that falls.
+
 ### `robot_run.py` — one command per hardware run (laptop side)
 
 ```bash

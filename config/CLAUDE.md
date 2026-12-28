@@ -51,8 +51,36 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
   best checkpoint has not beaten its own start eval by k_se paired SE after `after` steps.
   `warn` only reports; `--no-early-stop` turns it off for one run (e.g. to resume a stopped one).
 - `validation_video: {enabled, width, height, fps, checkpoint}` (code defaults: on, except for
-  `env_kind: real_turning`; 960x540; 20 fps; `best`, or `final`): the end-of-run video. No
-  YAML needs it; `--no-video` turns it off for one run.
+  `env_kind: real_turning` / `real_walking`; 960x540; 20 fps; `best`, or `final`): the end-of-run
+  video. No YAML needs it; `--no-video` turns it off for one run.
+- `walk_step_to` = walking on the real body (`env_kind: real_walking`): PPO corrections around
+  `config/gaits/step_to_v1.npz`, with the knee law underneath. No robustness eval: judge it with
+  `scripts/eval_walking.py`. Run 1 (11/14) stayed up 24/24 held out but slid instead of
+  stepping (0 steps, 0.11 cm/s). `walk_step_to_v2` fixes the reward: a missed step ends the
+  episode, plus a step bonus and rear-foot progress in place of the speed term. Run 2 walks
+  (17/24 up, ~1 step per cycle); `walk_step_to_v3` fine-tunes it on contact friction 0.3-1.5,
+  which slid faster and fell more (67 vs 74 of 120 across the floors); `walk_step_to_v4` adds a
+  1.5 cm/s cap on paid progress. `checkpoint_every` saves runs/<run>/checkpoints/<timesteps>/.
+  v4 stayed up on 107/120 but the user rejected it on video: it walked by swinging the waist
+  (~60 deg) on joint angles the robot cannot reach. `walk_march` replaces it: a new leg-driven
+  reference (`config/gaits/march_v1.npz`, waist frozen, knee 21 deg), real servo limits
+  (`clip_to_servo_limits`), torso-rate penalties, from scratch.
+- `walk_periodic` = walking with no reference motion (`walk_gait: periodic`): a 0.7 s clock and a reward for the
+  contact pattern, after the user rejected every reference gait on video. From scratch, on flex_plant_v3's
+  PPO; its header has the stop-early rule and the gait numbers it must reach. 60M steps (12/22) never
+  lifted a foot: with centred soles a one-foot stance lasts 0.4 s.
+- `walk_inward_sole` = `walk_periodic` around a found stepping motion, on
+  `models/humanoid_real_v2_soleplate_inward_flex.xml`: the same soles 31 mm further inward. **The robot is
+  not built like that**, so nothing trained on it may be deployed until its soles are moved.
+  60M steps (12/23): both feet lift, but it falls in ~45% of episodes and leans on the modelled waist spring.
+- `walk_normal_feet` = a quick even step (`config/gaits/normal_step_v1.npz`) on the feet the robot has, trained with faults.
+  60M steps (12/26): best walk so far in sim (118/120 up, feet lift in 95%+ of swings), but it slides and lands hard. **Not
+  for the robot yet**: the knees need -20 deg (they stop at -3) and the Pi loop cannot run a walking policy.
+- `clip_to_servo_limits: true` clips every command to `joint_servo_map.yaml` servo_limit, as the
+  robot's deploy map does (src/environments/servo_limits.py). Use it for anything that moves far
+  from the stance.
+- `config/gaits/`: walking references (`.npz`, one cycle) and the step command sequences
+  (`.npy`, (T, 17) at 40 Hz) they are built from.
 
 ## `training_config.yaml`
 
