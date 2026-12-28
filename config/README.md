@@ -18,7 +18,7 @@ Stage 3: Yaw control    (config/variants/03_yaw.yaml)
 Stage 4: Omnidirectional + sustained turning   (config/variants/04_omni_sustained.yaml)
    |
    v
-Maze navigation         (scripts/run_maze_nav.py)
+Maze navigation         (scripts/nav/run_maze_nav.py)
 ```
 
 Active configs live at the top level of `config/variants/`. Anything in
@@ -117,7 +117,7 @@ python scripts/train_walking.py \
 Once Stage 4 is done:
 
 ```bash
-python scripts/run_maze_nav.py \
+python scripts/nav/run_maze_nav.py \
     --maze-type l_maze \
     --model models/walking/best/model.zip \
     --record

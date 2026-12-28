@@ -225,7 +225,7 @@ def train(
             cmd += ["--vecnorm", resolve_vol_path(vecnorm_path)]
 
     elif task == "maze":
-        cmd = [sys.executable, "/root/scripts/train_maze.py"]
+        cmd = [sys.executable, "/root/scripts/nav/train_maze.py"]
         cmd += ["--timesteps", str(timesteps)]
         wm = walking_model_path or model_path
         if wm:

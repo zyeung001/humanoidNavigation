@@ -209,7 +209,7 @@ def main():
                         "retrain will fix it). Positive = lean back/upright.")
     p.add_argument("--residual-config", default=None,
                    help="YAML with standing.residual_clamp + standing.residual_baseline (e.g. "
-                        "config/real_humanoid_residual.yaml). Mirrors training: clamps the raw "
+                        "config/archive/real_humanoid_residual.yaml). Mirrors training: clamps the raw "
                         "policy action to baseline +/- clamp BEFORE the tau-EMA, and ramps to "
                         "the BASELINE pose (the settled attractor) instead of straight. Use with "
                         "a model TRAINED in residual mode.")

@@ -207,7 +207,9 @@ marimo/_lsp/
 __marimo__/
 
 # Project-specific
-.claude/
+# .claude/ holds per-machine settings and worktrees; only the shared skills are tracked.
+.claude/*
+!.claude/skills/
 data/
 logs_*.txt
 wandb/
@@ -247,7 +249,3 @@ config/robot.yaml
 # The .meta.json sidecar records the git SHA and file md5s, so a log always
 # identifies the code that produced it without being tracked itself.
 logs/
-
-# training runs and W&B local files
-runs/
-wandb/

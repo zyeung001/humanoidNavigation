@@ -6,7 +6,9 @@
 |------|------|
 | `experiment.py` | `load_experiment(path)`: a plain config, or an experiment file = `experiment: {base, name, hypothesis, resume}` + `overrides:`. Chains (an experiment's base may be an experiment). `changes_flat()` is what the run changed. `RunDir`: `runs/<name>/{config.yaml, checkpoints/, best/, final/, metrics.jsonl, evals.jsonl}` |
 | `run_logger.py` | `MetricsSink` (one dict -> run JSONL + W&B; `log_video()` uploads a video FILE, no moviepy), `start_wandb()`, `TrainingLogger` callback (`train/` `reward/` `ppo/` `health/` `perf/`) and the console line. Module docstring = how to read the dashboard |
-| `robustness_eval.py` | `RobustnessEvalCallback`: every N steps (and at start) checkpoint -> score on `src/robustness` SUITE -> `eval/*`, copy best to `runs/<name>/best/`, optional adaptive training mix |
+| `adaptive_kl_ppo.py` | `AdaptiveKLPPO(PPO)`: rsl_rl's adaptive LR -- every minibatch's KL (k3 estimate, before its step) sets the LR it steps with (/1.5 above 2x desired_kl, x1.5 below half, clamped); no LR/clip decay; logs train/approx_kl over all minibatches, approx_kl_max, learning_rate. `algo: ppo_adaptive_kl` |
+| `asymmetric_policy.py` | `AsymmetricActorCriticPolicy(actor_obs_dim=...)`: actor MLP built on and fed only `obs[..., :actor_obs_dim]`, critic gets the full obs incl. StandingEnv's `privileged_critic` block. Export takes the actor + the first actor_obs_dim normalizer entries |
+| `robustness_eval.py` | `RobustnessEvalCallback`: every N steps (and at start) checkpoint -> score on `src/robustness` SUITE -> `eval/*`, copy best to `runs/<name>/best/`, optional adaptive training mix, early stop when best has not beaten the run's START eval by `k_se` paired SE after `after` steps (`early_stop`, default warn-only; start never pruned, `start_eval.json`) |
 
 - `eval/score` is the only number comparable across runs with different rewards/obs/nets.
 - Experiments never read or write the base config's `final_model_path`/`vecnormalize_path`
@@ -21,7 +23,7 @@ The core transfer pipeline. Called by `scripts/train_walking.py` when `--from-st
 ### Pipeline: `transfer_standing_to_walking()`
 
 ```
-1. VecNormalizeExtender.extend()     — Grow obs stats from 1484 → 1493 dims
+1. VecNormalizeExtender.extend()     — Grow obs stats from 1484 → 1495 dims
 2. WarmupCollector.collect()         — Run 10k random steps to populate stats
 3. PolicyTransfer.transfer()         — Copy weights + initialize command dims
 4. Return (walking_model, walking_vecnorm)
@@ -29,15 +31,15 @@ The core transfer pipeline. Called by `scripts/train_walking.py` when `--from-st
 
 ### VecNormalizeExtender
 
-Extends VecNormalize observation statistics to accommodate the 9-dim command block.
+Extends VecNormalize observation statistics to accommodate the 11-dim command block.
 
 **Dimension structure:**
 ```
 Standing: (365 + 6) × 4 frames = 1484 dims (body portion)
-Walking:  1484 body + 9 command block = 1493 dims
+Walking:  1484 body + 11 command block = 1495 dims
 
-Command block: [vx_cmd, vy_cmd, yaw_cmd, vx_actual, vy_actual,
-                err_vx, err_vy, err_speed, err_angle]
+Command block: [vx_cmd, vy_cmd, yaw_cmd, vx_actual, vy_actual, yaw_actual,
+                err_vx, err_vy, err_speed, err_angle, err_yaw]
 ```
 
 Body portion copies standing stats exactly. Command block gets identity stats (mean=0, var=1) because commands are pre-normalized to [-1, 1].

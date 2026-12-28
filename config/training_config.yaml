@@ -3,7 +3,7 @@ standing:
   # ========== ENVIRONMENT CONFIGURATION ==========
 
   # Custom MuJoCo model (relative to project root). Uses Humanoid-v5 default if unset.
-  xml_file: models/custom_humanoid.xml
+  xml_file: null  # standard Humanoid-v5
 
   # Basic settings
   seed: 42
@@ -151,7 +151,7 @@ walking:
   # ========== ENVIRONMENT CONFIGURATION ==========
 
   # Custom MuJoCo model (relative to project root). Uses Humanoid-v5 default if unset.
-  xml_file: models/custom_humanoid.xml
+  xml_file: null  # standard Humanoid-v5
 
   # Basic settings
   seed: 42

@@ -13,7 +13,9 @@ description: Diagnose PPO training health from a pasted rollout/train log dump. 
 - "is this working?" / "should I kill this?" with metrics attached
 - "why is it not working still?" after a launch
 
-Do NOT trigger for: a finished model the user wants scored (→ `nav-eval`), or a request for the next command (→ `nav-train-launch`).
+Do NOT trigger for: a finished model the user wants scored, or a request for the next command. For Humanoid-v5 those are `nav-eval` and `nav-train-launch`; for the real robot, `scripts/eval_standing.py` and an experiment file in `config/experiments/`.
+
+The thresholds below come from Humanoid-v5 walking and maze runs. On a real-robot run, use the PPO health checks (1–4) but judge the task by `eval/score` in `runs/<name>/evals.jsonl`, not by velocity, height or curriculum stage.
 
 ## Diagnostic order — check in THIS sequence (do not jump to reward shaping)
 
@@ -43,7 +45,7 @@ approx_kl 0.01–0.03 · clip_fraction < 0.3 · explained_variance > 0.8 · std 
 
 ## Output
 
-Verdict: **HEALTHY / KILL / WATCH** + the one deciding metric + concrete next action. If KILL, hand the corrected launch to `nav-train-launch`.
+Verdict: **HEALTHY / KILL / WATCH** + the one deciding metric + concrete next action. If KILL, hand the corrected launch to `nav-train-launch` (Humanoid-v5) or give the experiment-file change (real robot).
 
 ## Tools this skill needs
 

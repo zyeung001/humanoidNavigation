@@ -1,8 +1,8 @@
 # Archived Variant Configs
 
 These configs are kept for research history. **Do not use them for new training.**
-The current canonical pipeline lives at `config/variants/01..05_*.yaml` —
-see `config/README.md` for the step-by-step recipe.
+The current pipeline is `config/training_config.yaml` plus `config/variants/03_yaw.yaml` and
+`04_omni_sustained.yaml` — see `config/README.md` for the step-by-step recipe.
 
 ## Yaw exploration (3/31 — 4/15/2026)
 
@@ -34,9 +34,10 @@ Fixing the +x velocity drift by training on negative vx commands.
 
 ## TIP exploration (4/17 — 4/18/2026)
 
-A/B test of turn-in-place probability. 5% was insufficient; 20% became canonical.
+A/B test of turn-in-place probability. 5% was insufficient; 20% worked.
+These files are no longer in the repo; the results are kept here.
 
 | File | What it tried | Why archived |
 |------|---------------|--------------|
 | `tip_5pct.yaml`           | 5% TIP — claimed sufficient by `yaw_finetuning_success.md` | Agent never learned (0,0,yaw) action pattern |
-| `tip_20pct.yaml`          | 20% TIP — current default                                   | Worked. Recipe folded into `05_tip.yaml` (vel_error=0.124 at 9M). |
+| `tip_20pct.yaml`          | 20% TIP                                   | Worked. vel_error=0.124 at 9M. |

@@ -1,11 +1,15 @@
 ---
 name: nav-eval
-description: Evaluate a finished navigation/walking model across the full maze suite (corridor, L, U, procedural), compute the composite, record video, and apply the gait gate. Use whenever the user reports a finished run, asks whether it worked, asks to run eval, or pastes a "Saved final model:" line.
+description: Evaluate a finished Humanoid-v5 maze navigation model across the full maze suite (corridor, L, U, procedural), compute the composite, record video, and apply the gait gate. Use when a finished run is a maze/nav run (train_nav.py, train_maze.py) and the user asks whether it worked, asks to run eval, or pastes its "Saved final model:" line. NOT for real-robot standing or walking runs (config/experiments/, runs/<name>).
 ---
 
 # nav-eval
 
 ## When to trigger
+
+**Check the track first.** This skill is only for Humanoid-v5 maze runs. For a real-robot run
+(`config/experiments/*.yaml`, output in `runs/<name>/`) use `python scripts/eval_standing.py --run runs/<name>`
+then `python scripts/compare_models.py` instead (see `scripts/CLAUDE.md`; walking: PR #57).
 
 Fire when the user has a trained nav model and wants a verdict. Concrete examples (drawn from real sessions):
 
@@ -26,7 +30,7 @@ Model `.zip` + matching `vecnorm .pkl` (same dir, `model_final.zip` ↔ `vecnorm
 All four maze classes, 50 episodes each. One line per command ([[feedback_command_format]]), output to D: ([[feedback_output_to_d_drive]]), `$env:PYTHONUTF8=1` once per shell (eval_nav.py prints `❯` → cp1252 crash). Eval is long; launch with **run_in_background** and poll.
 
 ```
-$env:PYTHONUTF8=1; python scripts/eval_nav.py --model <M> --vecnorm <V> --maze-type corridor --episodes 50 --record --log D:\hn_models\eval\<run>\corridor.jsonl --video-dir D:\hn_models\eval\<run>\video_corridor
+$env:PYTHONUTF8=1; python scripts/nav/eval_nav.py --model <M> --vecnorm <V> --maze-type corridor --episodes 50 --record --log D:\hn_models\eval\<run>\corridor.jsonl --video-dir D:\hn_models\eval\<run>\video_corridor
 ```
 Repeat with `--maze-type L`, `--maze-type U`, `--maze-type procedural`.
 

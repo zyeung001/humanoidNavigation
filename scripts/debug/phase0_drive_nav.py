@@ -5,7 +5,7 @@ Exercises each termination cause (goal / collision / fall) with deterministic
 scripted scenarios, plus a "drive with action stream" smoke test to inspect
 the reward curve.
 
-Pass criteria from NAVIGATION_REBUILD_PLAN.md Phase 0:
+Pass criteria from docs/NAVIGATION_REBUILD_PLAN.md Phase 0:
   - Reward curve is sane.
   - No obvious exploit (standing-still, going backwards, sidestep through wall
     must all be net-negative compared to reaching the goal).

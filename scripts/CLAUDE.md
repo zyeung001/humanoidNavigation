@@ -1,5 +1,17 @@
 # scripts/ — Entry Points
 
+| Where | What |
+|-------|------|
+| `scripts/*.py` | Current entry points: train, score, compare, film, run the robot |
+| `deploy/` | Runs on the Pi (synced by `robot_run.py`), plus calibration and servo tools |
+| `debug/` | Diagnose a hardware log, a model or a training run |
+| `camera/` | AprilTag ground truth from a phone video |
+| `model/` | Build, check and view the robot's MJCF |
+| `nav/` | Humanoid-v5 maze navigation: train, evaluate, adapt models |
+| `turning/` | Waist-twist (torso vs pelvis heading) turning study |
+
+Run everything from the repo root.
+
 ## Training Scripts
 
 ### `train_standing.py`
@@ -21,8 +33,15 @@ python scripts/train_standing.py --config config/real_humanoid_stand.yaml \
 ```
 
 Key args: `--timesteps` (cumulative), `--model`/`--vecnorm`, `--wandb online|offline|disabled`,
-`--seed`, `--eval-every N` (0 = off), `--dry-run`, `--run-name`, `--no-video`. Ctrl+C saves to
-`runs/<name>/interrupted/` (never over the legacy final path).
+`--seed`, `--eval-every N` (0 = off), `--dry-run`, `--run-name`, `--no-video`, `--no-early-stop`.
+Ctrl+C saves to `runs/<name>/interrupted/` (never over the legacy final path).
+
+**Early stop** (`standing.early_stop: {mode: warn|stop|off, after: 15000000, k_se: 2.0}`, default
+`warn`): from `after` steps past the run's first eval, each eval checks that `best/` beats that
+START eval by `k_se` paired SE. `warn` prints `EARLY STOP (warn only)` and logs `early_stop/fired`;
+`stop` ends training normally (final/ written, `runs/<name>/early_stop.json`); resume such a run
+with `--resume-run runs/<name> --no-early-stop`. The start checkpoint is never pruned
+(`runs/<name>/start_eval.json` points at it). W&B: `early_stop/gain_vs_start(_se)` every eval.
 
 When a run finishes normally it films ONE validation video of its best checkpoint
 (`runs/<name>/validation.mp4`, W&B `validation/video`; see `src/robustness/CLAUDE.md`). Any
@@ -48,13 +67,17 @@ python scripts/compare_models.py                             # ranked, paired vs
 python scripts/compare_models.py --run-history runs/<name>   # one run over time
 ```
 
+Smoothness is printed under the table (`smoothness: quiet ... rad/s, ..% of power above 3 Hz;
+under pushes ...`): compare it next to the push family, because a smoother policy can also be a
+slower one to catch a push.
+
 `eval_standing.py` runs the `src/robustness` suite (~1 min, 11 workers) and records JSON to
 `models/standing/evals/` + a row in `models/standing/robustness.csv`. `compare_models.py` only
 reads results. The old `models/standing/scoreboard.csv` (9/19 harness) is history; its rows
 are not comparable with the new score. `gate_standing_kick.py` is superseded (binary, every
 model passed it).
 
-### `ceiling.py` � what does the PLANT allow?
+### `ceiling.py` — what does the PLANT allow?
 
 ```bash
 python scripts/ceiling.py lqr                                   # best linear full-state feedback
@@ -67,6 +90,35 @@ knee law alone (`src/robustness/oracle.py`). Results and the argument, 11/11: `s
 (suite pushes 4-6 N are past any in-place controller; the robot has no ankle servos; an added
 ankle-pitch servo + 2-gain law beats the law +1.7 +- 0.3 held-out). MPC is slow: 0.26 s per
 control step at N 32 / H 16, ~3 s at N 256 / H 40.
+
+### `eval_walking.py` / `build_walk_reference.py` — real-robot walking
+
+```bash
+python scripts/eval_walking.py --run runs/<walk run>          # policy vs reference alone, paired
+python scripts/eval_walking.py --config config/experiments/walk_step_to.yaml   # reference alone
+python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2.yaml     --steps config/gaits/step_R_fwd.npy config/gaits/step_L_slide_after_R.npy --hold-s 1.0     --out config/gaits/step_to_v1.npz
+```
+
+- `eval_walking.py`: held-out seeds (777000+), 30 s each, the run's own randomisation. It reports
+  the share that stays up, distance, speed and fall times, plus the paired difference. The
+  reference alone: 2/24 up, falls mostly at 12-13 s (the second right step). It also counts the
+  right/left steps landed per episode and the rear foot's progress: survival alone can hide a
+  policy that slides instead of stepping. `--friction 0.3 0.5 0.8 1.2 1.5` repeats it per floor.
+  Torso columns (p95 body rate, waist roll/pitch swing) catch a gait that walks by swinging the
+  upper body. `build_walk_reference.py --servo-limits` replays with the real servo limits.
+- **Judge a gait by its video plus sway / bob / slide / lifted, never by survival alone**: the user
+  rejected three gaits that stayed up on ~105 of 120. `sway_cm` and `bob_cm` are p5-p95 about a
+  mean of whole gait cycles (3 s or more); `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
+  Episodes run in `--workers` processes with the same results for any number; `--no-baseline` skips
+  the zero-action half.
+- `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
+  real time, side view + a front view that does not follow sway or bob, with a strip of scheduled
+  vs real foot lift. `validation_video.py` cannot film walking (it builds the standing env).
+- `build_periodic_reference.py`: the same for `walk_gait: periodic`. Shifts a found one-cycle motion ahead of the
+  clock until its lifts land in the swing windows (the servos lag ~0.2-0.3 s), clips it to the servo limits.
+- `build_walk_reference.py`: joins step command sequences into one cycle, then replays it open-loop
+  in the suite's `quiet` env, after a 3 s settle on the standing pose, to record the sole heights
+  and advance. It refuses to save a cycle that falls.
 
 ### `robot_run.py` — one command per hardware run (laptop side)
 
@@ -136,7 +188,7 @@ Adds `CommandStatsProtectorCallback` (re-pins command stats every 10k steps) and
 Expands a saved walking model from 1493 obs dims (9-dim command block) to 1495 (11-dim) by inserting `yaw_actual` and `err_yaw` into the command block. Operates on both the policy weights (zero-initialized new columns) and the VecNormalize stats (identity stats for new dims).
 
 ```bash
-python scripts/expand_obs_dims.py \
+python scripts/nav/expand_obs_dims.py \
     --model models/walking/final/final_walking_model.zip \
     --vecnorm models/walking/final/vecnorm_walking.pkl \
     --output-model models/walking/final/expanded_walking_model.zip \

@@ -11,8 +11,7 @@
 # legacy signal). Train this first, then heading_pelvis.yaml with same seed,
 # then compare WTR.
 walking:
-  # Force standard Humanoid-v5 (training_config.yaml points at a custom xml
-  # that lives on the other training machine).
+  # Standard Humanoid-v5 (also the default in training_config.yaml).
   xml_file: null
 
   # The toggle under study.
