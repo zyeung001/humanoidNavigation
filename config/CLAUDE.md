@@ -75,7 +75,9 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
   60M steps (12/23): both feet lift, but it falls in ~45% of episodes and leans on the modelled waist spring.
 - `walk_normal_feet` = a quick even step (`config/gaits/normal_step_v1.npz`) on the feet the robot has, trained with faults.
   60M steps (12/26): best walk so far in sim (118/120 up, feet lift in 95%+ of swings), but it slides and lands hard. **Not
-  for the robot yet**: the knees need -20 deg (they stop at -3) and the Pi loop cannot run a walking policy.
+  for the robot yet**: it falls too often with the robot's own sensing and delay (`scripts/deploy/README.md`, Walking).
+- Servo limits: `joint_servo_map.yaml` has the 3D model's limits for the legs and waist since 12/28 (put on the robot
+  by `set_cad_limits.py`); the +-30 deg ones before that are `archive/joint_servo_map_30deg.yaml`.
 - `clip_to_servo_limits: true` clips every command to `joint_servo_map.yaml` servo_limit, as the
   robot's deploy map does (src/environments/servo_limits.py). Use it for anything that moves far
   from the stance.

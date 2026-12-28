@@ -40,6 +40,9 @@ BUNDLE_FORMAT = 2
 FEATURE_KEYS = {
     "prior_gain": "feedback_prior",       # K (17, 6): command += K @ (proj_grav, gyro) each frame
     "prior_deadband": "prior_deadband",   # (6,): soft dead zone on those signals before K
+    # The step clock and the motion a walking policy corrects (walk_control.py), all or none.
+    **{k: "walk_gait" for k in ("gait_t", "gait_q", "gait_period", "gait_baseline", "gait_clamp",
+                                "gait_tau", "gait_hz")},
 }
 SUPPORTED_FEATURES = frozenset(FEATURE_KEYS.values())
 
@@ -61,7 +64,7 @@ def silu(x):
 def bundle_features(keys) -> list:
     """The runtime features a set of npz keys needs, in FEATURE_KEYS order."""
     keys = set(keys)
-    return [feat for key, feat in FEATURE_KEYS.items() if key in keys]
+    return list(dict.fromkeys(feat for key, feat in FEATURE_KEYS.items() if key in keys))
 
 
 def stamp(arrays: dict) -> dict:
@@ -103,6 +106,10 @@ def check_bundle(d, path="bundle") -> dict:
         raise BundleError(f"{path} contains {unknown}, which this numpy_policy.py does not understand: "
                           f"loading it would ignore {'it' if len(unknown) == 1 else 'them'}. {SYNC_HINT}")
 
+    gait = {k for k, feat in FEATURE_KEYS.items() if feat == "walk_gait"}
+    if gait & keys and gait - keys:
+        raise BundleError(f"{path} carries part of a gait but no {sorted(gait - keys)}; re-export it.")
+
     carried = bundle_features(keys)
     if requires is not None and set(requires) != set(carried):
         raise BundleError(f"{path} requires {requires} but its keys carry {carried}; the bundle is "
@@ -119,10 +126,11 @@ def describe(npz_path) -> dict:
 
 class NumpyPolicy:
     def __init__(self, hidden, out_w, out_b, obs_mean, obs_var, clip_obs, epsilon, prior_gain=None,
-                 prior_deadband=None):
+                 prior_deadband=None, gait=None):
         self.hidden = hidden            # list of (W, b), W is (out,in)
         self.prior_gain = prior_gain
         self.prior_deadband = prior_deadband
+        self.gait = gait                # {gait_*: array} of a walking policy, None for standing
         self.out_w, self.out_b = out_w, out_b
         self.obs_mean, self.obs_var = obs_mean, obs_var
         self.clip_obs, self.epsilon = float(clip_obs), float(epsilon)
@@ -143,6 +151,7 @@ class NumpyPolicy:
             float(d["clip_obs"]), float(d["epsilon"]),
             d["prior_gain"].astype(np.float32) if "prior_gain" in d.files else None,
             d["prior_deadband"].astype(np.float32) if "prior_deadband" in d.files else None,
+            {k: d[k] for k in FEATURE_KEYS if k.startswith("gait_")} if "gait_t" in d.files else None,
         )
         pol.requires = list(info["requires"])
         return pol

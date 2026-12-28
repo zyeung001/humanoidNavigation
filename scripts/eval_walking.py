@@ -33,6 +33,12 @@ walk_friction_range), whatever the run trained on: "works on any floor" is then 
 --faults adds one real-world problem at a time to an otherwise nominal robot (FAULTS below), then all of
 them: what is most likely to go wrong on the hardware. How big each one is, is a guess, except the feet
 (0.85 is the loose end of what was measured).
+
+--npz scores the bundle AS THE ROBOT RUNS IT: the deploy code in the loop, tilt from an accelerometer and the
+gyro, encoder steps, whole servo units, the robot's joint limits
+(src/robustness/robot_loop.py). This is the number that says whether to try it on the robot.
+
+  python scripts/eval_walking.py --run runs/<name> --npz models/<name>.npz --friction 0.3 0.5 0.8 1.2 1.5
 """
 from __future__ import annotations
 
@@ -108,6 +114,8 @@ def run_episodes(cfg, policy, seeds, seconds):
         # so survival means the same thing for every config.
         env = make_real_walking_env(config=dict(cfg, debug_print_every=0, walk_missed_step_terminate=False))
     env.actuator_lag_scale = lag
+    if hasattr(policy, "attach"):                   # RobotLoop: the robot's own code and sensors
+        policy.attach(env)
     out = []
     for s in seeds:
         if tilt:
@@ -160,10 +168,13 @@ def _load_policy(run, which):
 
 
 def _job(job):
-    """One chunk of seeds, in a worker process. source: (run, which), or None for zero action."""
+    """One chunk of seeds, in a worker process. source: (run, which), ("npz", bundle), or None for zero action."""
     cfg, source, seeds, seconds = job
     import torch
     torch.set_num_threads(1)
+    if source is not None and source[0] == "npz":
+        from src.robustness.robot_loop import RobotLoop
+        return run_episodes(cfg, RobotLoop(source[1]), seeds, seconds)
     zero = np.zeros(17, dtype=np.float32)
     act = (lambda obs: zero) if source is None else _load_policy(*source).act
     return run_episodes(cfg, act, seeds, seconds)
@@ -218,6 +229,7 @@ def main():
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--run", help="runs/<name>: its config.yaml and final/ (or --which best)")
     g.add_argument("--config", help="experiment yaml: score the reference alone")
+    p.add_argument("--npz", help="with --run: also score this bundle as the robot runs it (its code, sensors and limits)")
     p.add_argument("--which", default="final",
                    help="final, best, or a checkpoint: checkpoints/<timesteps> (checkpoint_every)")
     p.add_argument("--seed", type=int, default=777, help="first held-out seed (training uses others)")
@@ -244,6 +256,11 @@ def main():
     who = {} if (a.no_baseline and a.run) else {base: None}
     if a.run:
         who[f"{run.name}@{a.which}"] = (str(run), a.which)
+    if a.npz:
+        from src.robustness.robot_loop import GYRO_BIAS
+        who["ON THE ROBOT'S CODE"] = ("npz", a.npz)
+        if not a.faults:
+            cfg = dict(cfg, bias_angvel=min(float(cfg.get("bias_angvel", 0.0)), GYRO_BIAS))   # what it measured
     if a.faults:
         tests = {t: {**cfg, **NOMINAL, **over} for t, over in FAULTS.items()}
         done = run_all({(t, n): (c, src, seeds, a.seconds) for t, c in tests.items() for n, src in who.items()}, a.workers)
@@ -268,7 +285,7 @@ def main():
         results = {name: done[(mu, name)] for name in who}
         for name, eps in results.items():
             print(f"{name:>32}: {json.dumps(summary(eps))}")
-        if len(results) == 2 and not periodic:
+        if len(results) == 2 and not periodic and not a.npz:
             ref, got = list(results.values())
             both = [(r["fell_s"] is None, q["fell_s"] is None) for r, q in zip(ref, got)]
             print(f"paired: policy kept up {sum(q and not r for r, q in both)} episodes the reference "

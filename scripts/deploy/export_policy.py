@@ -148,6 +148,10 @@ def main():
         print(f"no feedback prior in {args.config}")
     else:
         print("no --config and no run config next to the model: exported WITHOUT a feedback prior")
+    gait = walking_gait(args.config)
+    if gait is not None:
+        arrays.update(gait)
+        print(f"walking policy: {float(gait['gait_period']):.2f} s step cycle and its motion from {args.config}")
     save_bundle(args.out, arrays)
     sz = Path(args.out).stat().st_size / 1e6
     print(f"OK: wrote {args.out} ({sz:.2f} MB). Parity verified. torch/SB3 not needed to run it.")
@@ -184,6 +188,28 @@ def prior_deadband(config):
     from src.training.experiment import load_experiment  # noqa: PLC0415
     cfg = load_experiment(config).task_cfg("standing")
     return feedback_prior.deadband_vector(cfg.get("feedback_prior_deadband"))
+
+
+def walking_gait(config):
+    """The gait_* arrays (walk_control.py) of a walking config, or None for a standing one."""
+    if not config:
+        return None
+    import sys  # noqa: PLC0415
+    sys.path.insert(0, str(ROOT))
+    from src.training.experiment import load_experiment  # noqa: PLC0415
+    cfg = load_experiment(config).task_cfg("standing")
+    if not cfg.get("walk_reference"):
+        return None
+    if cfg.get("walk_gait") != "periodic":
+        raise SystemExit("only `walk_gait: periodic` policies can run on the robot (walk_control.py)")
+    if not cfg.get("clip_to_servo_limits"):
+        raise SystemExit("this walking policy trained without clip_to_servo_limits: the robot would clip what sim did not")
+    z = np.load(ROOT / cfg["walk_reference"])
+    n = z["q"].shape[1]
+    return dict(gait_t=z["t"], gait_q=z["q"].astype(np.float32), gait_period=np.array(float(z["period_s"])),
+                gait_baseline=np.asarray(cfg["residual_baseline"], np.float32),
+                gait_clamp=np.broadcast_to(np.asarray(cfg["residual_clamp"], np.float32), (n,)).copy(),
+                gait_tau=np.array(float(cfg["action_smoothing_tau"])), gait_hz=np.array(40.0))
 
 
 def config_pose(config):

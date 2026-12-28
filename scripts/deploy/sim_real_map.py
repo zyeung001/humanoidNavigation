@@ -77,6 +77,15 @@ class SimRealMap:
         units = np.asarray(units, dtype=np.float32)
         return (self.signs * (units - self.centers) / self.units_per_rad).astype(np.float32)
 
+    # ---- limits ----
+    def command_limits(self):
+        """(lo, hi) rad each joint can really be sent: servo_limit within sim_range, as rad_to_units
+        clips it (= src/environments/servo_limits.py, what the walking env trains with)."""
+        a = self.signs * (self.lim_lo - self.centers) / self.units_per_rad
+        b = self.signs * (self.lim_hi - self.centers) / self.units_per_rad
+        return (np.maximum(np.minimum(a, b), self.range_lo).astype(np.float32),
+                np.minimum(np.maximum(a, b), self.range_hi).astype(np.float32))
+
     def unverified_idxs(self) -> list[int]:
         return [j.idx for j in self.joints if not j.sign_verified]
 

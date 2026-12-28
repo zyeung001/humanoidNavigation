@@ -190,7 +190,8 @@ def git_sha():
 # Pi is synced by scp, and "which version of hardware.py was on it" has been the question
 # more than once.
 DEPLOY_SOURCES = ("deploy_standing.py", "pose_sweep.py", "hardware.py", "frame_log.py",
-                  "sim_real_map.py", "numpy_policy.py", "posture_control.py", "fsr_monitor.py")
+                  "sim_real_map.py", "numpy_policy.py", "posture_control.py", "fsr_monitor.py",
+                  "walk_control.py")
 
 
 def environment_meta():

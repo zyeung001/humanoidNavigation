@@ -111,6 +111,9 @@ python scripts/build_walk_reference.py --config config/experiments/flex_plant_v2
   mean of whole gait cycles (3 s or more); `lifted_*_pct` (periodic gaits) is the share of scheduled swings that lifted.
   Episodes run in `--workers` processes with the same results for any number; `--no-baseline` skips
   the zero-action half.
+- **`--npz models/<name>.npz` scores the walk as the robot runs it** (deploy code, accelerometer + gyro tilt,
+  whole servo units, sensors ~22 ms late, the robot's limits). Quote THIS before a hardware
+  run: `walk_normal_feet` 82/120 floors, 161/240 faults, against 119/120 and 230/240 with ideal sensing (12/28).
 - `walking_video.py --run runs/<name> [--which checkpoints/N] [--friction 0.3]`: films one eval episode in
   real time, side view + a front view that does not follow sway or bob, with a strip of scheduled
   vs real foot lift. `validation_video.py` cannot film walking (it builds the standing env).
