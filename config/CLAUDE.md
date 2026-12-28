@@ -62,6 +62,9 @@ as `changes.*` in W&B, so the runs table shows what each run changed.
   (~60 deg) on joint angles the robot cannot reach. `walk_march` replaces it: a new leg-driven
   reference (`config/gaits/march_v1.npz`, waist frozen, knee 21 deg), real servo limits
   (`clip_to_servo_limits`), torso-rate penalties, from scratch.
+- `walk_periodic` = walking with no reference motion (`walk_gait: periodic`): a 0.7 s clock and a reward for the
+  contact pattern, after the user rejected every reference gait on video. From scratch, on flex_plant_v3's
+  PPO; its header has the stop-early rule and the gait numbers it must reach.
 - `clip_to_servo_limits: true` clips every command to `joint_servo_map.yaml` servo_limit, as the
   robot's deploy map does (src/environments/servo_limits.py). Use it for anything that moves far
   from the stance.

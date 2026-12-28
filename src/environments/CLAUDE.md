@@ -99,6 +99,26 @@ feedback prior. Each episode stands `walk_stand_s` before the gait clock starts.
 - **Why a reference:** this body cannot walk statically, and scratch PPO never found standing
   feedback. A trajectory search found the steps (see `config/experiments/walk_step_to.yaml`).
 
+### `periodic_walking_env.py` — PeriodicWalkingEnv(RealWalkingEnv) (`walk_gait: periodic`)
+
+Walking with NO reference motion (`env_kind: real_walking` + `walk_gait: periodic`, config
+`walk_periodic`). A `walk_period_s` clock gives each foot a swing window (`walk_swing_frac` of the
+cycle, R and L half a cycle apart, either first); the box is centred on the stand pose, so zero action
+stands still under the knee law.
+- **Reward:** `periodic_terms()`, a pure function of one step's measurements; weights in `DEFAULTS`,
+  overridden by `walk_periodic: {name: value}`. Pays for unloading, lift, landing ahead and speed (only as
+  far as both feet lifted); charges sway, bob, pelvis roll, loaded foot slip, torso and waist rate.
+- **Missed swings:** `walk_missed_swings` in a row without `walk_lift_m` of lift end the episode.
+- **Body limits (measured 12/22):** with no ankle, bending the knee more than the hip LOWERS the toe.
+  Foot-flat lift is ~1 cm with the pelvis level and ~1 cm more per 2 deg of roll: do not charge
+  roll down to zero, and do not ask for more than ~1.5 cm.
+- **COM, not `qvel[0]`:** the root frame's origin is far from the body, so its velocity mixes in
+  pitch and yaw rate. This env differences `subtree_com`.
+- **Obs with `privileged_critic`:** the clock sits at 228-230, BEFORE the privileged block; the actor
+  reads 231. `foot_loads()`, sole heights, COM velocity and friction go to the critic only.
+
+`gait_metrics.py`: sway, bob, roll and air time of a recorded walk (`eval_walking.py`, `walking_video.py`).
+
 ### `walking_env.py` — WalkingEnv(gym.Wrapper)
 
 Command-conditioned walking with velocity tracking.
