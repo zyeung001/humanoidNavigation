@@ -71,7 +71,7 @@ def test_either_foot_can_step_first(env):
 
 
 def test_commands_stay_inside_the_real_servo_limits(env):
-    lo, hi = real_command_limits("config/joint_servo_map.yaml", 17)
+    lo, hi = real_command_limits("config/archive/joint_servo_map_30deg.yaml", 17)
     env.reset(seed=1)
     rng = np.random.default_rng(0)
     for _ in range(40):

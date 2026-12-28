@@ -261,6 +261,11 @@ class ServoBus:
                 return list(resp[5:5 + nbytes])
         return None
 
+    def read_angle_limits(self, servo_id: int):
+        """(lo, hi) units the servo itself allows (EEPROM, reg 0x09, 4 bytes), or None."""
+        d = self.read_reg(int(servo_id), 0x09, 4)
+        return None if d is None else ((d[0] << 8) | d[1], (d[2] << 8) | d[3])
+
     def write_reg(self, servo_id: int, reg: int, values):
         """Write one or more bytes to a control-table register (values: int or list[int])."""
         if isinstance(values, int):

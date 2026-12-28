@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # fix_leg_limits.py  --  RUN ON THE PI
 """
+SUPERSEDED 12/28/2026 for the legs and waist by set_cad_limits.py. Running this puts the narrow limits back.
+The knees are NOT one-sided, whatever the text below says: they have no stop at straight (user, on the robot).
+
 Re-anchor the EEPROM angle limits on the ELEVEN leg and waist servos to the measured
 straight pose (9/3 calibration). Sets absolute EEPROM min/max (reg 0x09, big-endian
 units), reads them back to confirm, and moves nothing.

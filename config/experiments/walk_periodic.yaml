@@ -61,6 +61,7 @@ overrides:
     walk_missed_step_terminate: true
     walk_missed_swings: 6
     walk_friction_range: [0.3, 1.5]
+    joint_map: config/archive/joint_servo_map_30deg.yaml   # the limits it trained with (widened 12/28)
     clip_to_servo_limits: true
     #               R_roll yaw  pitch knee  L_roll yaw pitch knee  W_roll W_pitch W_yaw  arms x6
     residual_clamp: [0.4, 0.15, 0.35, 0.45, 0.4, 0.15, 0.35, 0.45, 0.15, 0.08, 0.1, 0.2, 0.1, 0.2, 0.2, 0.1, 0.2]

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # widen_hip_limits.py  --  RUN ON THE PI
 """
+SUPERSEDED 12/28/2026 for the legs and waist by set_cad_limits.py. Running this puts the narrow limits back.
+
 Widen the EEPROM angle limits on the two HIP-YAW servos so they can reach the
 turned-out standing keyframe pose (and be bench-tested by verify_signs.py).
 
