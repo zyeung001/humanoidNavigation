@@ -290,6 +290,15 @@ def main():
     w.add_argument("--motion-only", action="store_true",
                    help="play the stepping motion with no network and no feedback. For a robot HANGING with its "
                         "feet off the floor: on the floor it would fall")
+    w.add_argument("--start-now", action="store_true",
+                   help="take the first step after --stand-secs whatever the lean (default: wait until the robot is "
+                        "still and leans slightly back; leaning forward it falls)")
+    w.add_argument("--steady", action="store_true",
+                   help="steady stepping: the programmed step at 0.8 size, the waist not pitching, the knees bending "
+                        "against a forward lean; NOT the trained network (walk_control.STEADY)")
+    w.add_argument("--network", type=float, default=1.0, metavar="0..1",
+                   help="how much of the trained network to use while walking; 0 = the stepping motion + the balance law")
+    w.add_argument("--step-size", type=float, default=1.0, metavar="0..1", help="size of the stepping motion")
     w.add_argument("--gait-speed", type=float, default=1.0, help="with --motion-only: 0.25 = four times slower")
     p.add_argument("--dry-run", action="store_true", help="no hardware: load, predict once with zero sensors, print")
     args = p.parse_args()
@@ -338,12 +347,19 @@ def main():
             if abs(args.tau - walk.tau) > 1e-6 or abs(args.hz - walk.hz) > 1e-6:
                 print(f"this walk trained at --tau {walk.tau:g} --hz {walk.hz:g}, not {args.tau:g} / {args.hz:g} -- aborting.")
                 return
+            if not (0.0 <= args.network <= 1.0 and 0.0 <= args.step_size <= 1.0):
+                print("--network and --step-size go from 0 to 1 -- aborting.")
+                return
+            if args.steady and (args.motion_only or args.network != 1.0 or args.step_size != 1.0):
+                print("--steady sets the network and the step size itself: use it without --network, --step-size and "
+                      "--motion-only -- aborting.")
+                return
             if args.gait_speed != 1.0 and not args.motion_only:
                 print("--gait-speed only works with --motion-only: the policy balances at the trained speed -- aborting.")
                 return
             args.jvel_alpha, args.jvel_clamp, args.angvel_alpha = wc.JVEL_ALPHA, wc.JVEL_CLAMP, 1.0
-        elif args.motion_only or args.gait_speed != 1.0:
-            print("--motion-only / --gait-speed need a walking bundle -- aborting.")
+        elif args.motion_only or args.gait_speed != 1.0 or args.steady or args.network != 1.0 or args.step_size != 1.0:
+            print("--motion-only / --gait-speed / --steady / --network / --step-size need a walking bundle -- aborting.")
             return
         assert npol.obs_dim == want_dim, f"npz obs_dim {npol.obs_dim} != {want_dim}"
         infer = npol.predict  # raw obs -> action; normalization baked in
@@ -367,12 +383,15 @@ def main():
     builder = ObsBuilder(m, dt, jvel_alpha=args.jvel_alpha, jvel_clamp=args.jvel_clamp,
                          zero_jvel=args.zero_jvel)
 
-    walker = tilt = None
+    walker = tilt = starter = None
     if walk is not None:
         tilt = wc.TiltFilter()
-        walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only)
+        walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only,
+                                   **(wc.STEADY if args.steady else
+                                      dict(net_scale=args.network, step_scale=args.step_size)))
+        starter = None if args.motion_only or args.start_now else wc.LeanStart(dt)
         print(f"WALKING: stand {args.stand_secs:g} s, walk {args.walk_secs:g} s, stand. {walk.period:g} s step cycle"
-              + (f" at x{args.gait_speed:g}" if args.gait_speed != 1.0 else "") + ", right foot first." + ("  MOTION ONLY: no balance, the robot must HANG." if args.motion_only else ""))
+              + (f" at x{args.gait_speed:g}" if args.gait_speed != 1.0 else "") + ", right foot first. The feedback law stands, the network fades in with the steps." + ("  MOTION ONLY: no balance, the robot must HANG." if args.motion_only else ""))
 
     res_lo = res_hi = None
     res_baseline = None
@@ -549,7 +568,11 @@ def main():
             "posture": None if posture is None else pcfg,
             "walk": None if walk is None else {
                 "period_s": walk.period, "stand_s": args.stand_secs, "walk_s": args.walk_secs,
-                "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s,
+                "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s, "leg_slow_s": walker.leg_slow_s,
+                "net_scale": walker.net_scale, "step_scale": walker.step_scale,
+                "lean_gain": walker.lean_gain, "hold_waist_pitch": walker.hold_waist_pitch,
+                "lean_ready_deg": None if starter is None else list(starter.window),
+                "knee_trim_deg": None,          # filled in at the first step
                 "baseline": walk.baseline.tolist(), "clamp": walk.clamp.tolist(),
                 "gait_start_t_wall": None},     # filled in at the first step: phase = (t_wall - it) / period
             # File hashes, not just a git SHA: the Pi is synced by scp, so the SHA can
@@ -833,7 +856,8 @@ def main():
             if logger is not None:
                 logger.update_meta(walk={**logger.meta["walk"], "gait_start_t_wall": time.time() + args.stand_secs})
             gait_t0 = time.monotonic() + args.stand_secs
-            print(f"[walk] first step in {args.stand_secs:g} s", flush=True)
+            print(f"[walk] first step in {args.stand_secs:g} s" + ("" if starter is None else
+                  ", once it stands still and leans slightly back"), flush=True)
         tilt_bad = 0
         step = 0
         frozen_units = None   # set once --freeze-after fires; held thereafter
@@ -884,10 +908,23 @@ def main():
                     units, applied = predict_units(pg, av, jpos)
                 else:
                     since = time.monotonic() - gait_t0
+                    if starter is not None and walk_state == "stand":
+                        walker.knee_trim_deg = starter.update(pg, av)
+                        if since >= 0 and not starter.ready:        # not yet: the first step waits with it
+                            gait_t0, since = time.monotonic(), -1.0
+                            if step % 80 == 0:
+                                print(f"[walk] waiting: {starter.waiting_for()}", flush=True)
                     now_state = "stand" if since < 0 else "walk" if since < args.walk_secs else "stopped"
                     if now_state != walk_state:
                         print("[walk] WALKING" if now_state == "walk" else
                               "[walk] standing again: take hold of the robot, then Ctrl-C", flush=True)
+                        if now_state == "walk" and starter is not None:
+                            print(f"[walk] started leaning {starter.lean:+.1f} deg (- = back), knees "
+                                  f"{starter.trim:+.1f} deg", flush=True)
+                            if logger is not None:
+                                # In memory only: the file is written when the log closes, never in the loop.
+                                logger.meta["walk"].update(knee_trim_deg=starter.trim,
+                                                           gait_start_t_wall=time.time() - since)
                         walk_state = now_state
                     units, applied = walk_units(pg, av, jpos, since * args.gait_speed if now_state == "walk" else -1.0)
                 # per-step move clamp (rate limit), then write

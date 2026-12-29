@@ -8,8 +8,7 @@ says nothing about the robot. `eval_walking.py --npz` scores with this in the lo
   * joints: rounded to encoder steps and differenced by the deploy ObsBuilder;
   * commands: WalkController -> whole servo units -> the sim's servo lag, with today's joint map and
     the limits scripts/deploy/set_cad_limits.py gives the legs and waist;
-  * the sensors are LATE_MS old when the servos are written: the Pi is busy ~22 ms a frame (October logs),
-    most of it reading 17 servos one after another.
+  * the sensors are LATE_MS old when the servos are written: the Pi reads, thinks and writes one after another.
 
 The env's own sensor errors (gyro bias and noise, encoder bias, a crooked IMU) stay in."""
 from __future__ import annotations
@@ -22,9 +21,9 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCEL_RANGE_G, ACCEL_NOISE_G = 2.0, 0.01
-# Age (ms) of the IMU and of the average joint reading at the servo write. ESTIMATED from the 22.5 ms of work
-# per frame (IMU ~2, 17 servo reads ~17, the rest network + write), not measured.
-LATE_MS = (22.0, 12.0)
+# Age (ms) of the IMU and of the average joint reading at the average servo write. Measured on the Pi 12/28: IMU
+# read 1.8, 17 servo reads 8.3, walking step 2.1, and the writes are the rest of the 22.5 ms a frame takes.
+LATE_MS = (16.0, 11.0)
 GYRO_BIAS = 0.01                # rad/s, 1 sd: the robot measured < 0.01 on 10/24-25; training used 0.03
 
 
@@ -50,7 +49,8 @@ def specific_force(model, data) -> np.ndarray:
 class RobotLoop:
     """policy(obs) for eval_walking.run_episodes: ignores the env's obs and runs the robot's code instead."""
 
-    def __init__(self, npz, joint_map=None, stop_s=None, late_ms=LATE_MS):
+    def __init__(self, npz, joint_map=None, stop_s=None, late_ms=LATE_MS, leg_slow_s=0.0,
+                 lean_start=False, walk_kw=None):
         self.deploy, npol, srm, self.wc = deploy_modules()
         self.policy = npol.NumpyPolicy.load(npz)
         if self.policy.gait is None:
@@ -58,6 +58,9 @@ class RobotLoop:
         self.map = srm.SimRealMap(joint_map or srm.DEFAULT_MAP)
         self.stop_s = stop_s                # gait time (s) at which the operator stops the walk
         self.late_ms = late_ms
+        self.leg_slow_s = leg_slow_s        # 0: the training sim's leg joints already lag (see walk_control.py)
+        self.walk_kw = dict(walk_kw or {})  # more WalkController settings, e.g. walk_control.STEADY
+        self.lean_start = lean_start        # adjust the knees in the opening stand; the env's clock starts the steps
         self.env = None
 
     def attach(self, env):
@@ -94,7 +97,9 @@ class RobotLoop:
         gait = self.wc.WalkGait(**{k[5:]: v for k, v in self.policy.gait.items()}, left_first=self.env._phase0 == 0.5)
         builder = self.deploy.ObsBuilder(self.map, dt, jvel_alpha=self.wc.JVEL_ALPHA, jvel_clamp=self.wc.JVEL_CLAMP)
         self.tilt = self.wc.TiltFilter()
-        self.ctrl = self.wc.WalkController(self.map, self.policy, builder, gait)
+        self.ctrl = self.wc.WalkController(self.map, self.policy, builder, gait, leg_slow_s=self.leg_slow_s,
+                                           **self.walk_kw)
+        self.starter = self.wc.LeanStart(dt) if self.lean_start else None
 
     def __call__(self, _obs):
         a, w, q = self._sensors
@@ -102,6 +107,8 @@ class RobotLoop:
         if self.stop_s is not None and g >= self.stop_s:
             g = -1.0
         pg = self.tilt.update(a, w, self.env._control_dt)
+        if self.starter is not None and self.env.gait_time_s < 0.0:
+            self.ctrl.knee_trim_deg = self.starter.update(pg, w)
         units, _ = self.ctrl.step(pg, w, q, g)
         self._sent = self.map.units_to_rad(units)
         return np.zeros(len(units), dtype=np.float32)

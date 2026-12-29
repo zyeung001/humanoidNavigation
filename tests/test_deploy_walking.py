@@ -1,6 +1,7 @@
 """Walking on the robot: the deploy code must be the walking env, frame for frame, and must refuse to
 walk when the servos would cut the motion short."""
 import contextlib
+import functools
 import importlib.util
 import io
 import json
@@ -64,7 +65,8 @@ def test_the_deploy_code_is_the_walking_env_frame_for_frame(bundle):
         first.add(env._phase0)
         m = SimRealMap(CAD_MAP)
         ctrl = wc.WalkController(m, pol, ObsBuilder(m, env._control_dt, jvel_alpha=1.0, jvel_clamp=0),
-                                 _gait(pol, left_first=env._phase0 == 0.5))
+                                 _gait(pol, left_first=env._phase0 == 0.5), fade_network=False,
+                                 leg_slow_s=0.0)
         ctrl.builder.last_action = np.zeros(17, np.float32)       # the env starts its filter there
         for _ in range(120):
             f = obs[171:228]                                      # the newest frame of the history
@@ -77,6 +79,121 @@ def test_the_deploy_code_is_the_walking_env_frame_for_frame(bundle):
             if term:
                 break
     assert first == {0.0, 0.5} and walked > 60
+
+
+def test_the_law_stands_and_the_network_fades_in_with_the_steps(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    pg, w, q = np.array([0.05, 0, -1], np.float32), np.array([0, 0.2, 0], np.float32), np.zeros(17, np.float32)
+
+    def command(g, **kw):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), **kw)
+        out = ctrl.step(pg, w, q, g)[1]
+        return out, ctrl
+    stand, ctrl = command(-1.0)
+    lo, hi = m.command_limits()
+    want = np.clip(ctrl.gait.baseline + ctrl.q_prior, lo, hi)               # pose + law, no network
+    np.testing.assert_allclose(stand, 0.7 * np.clip(ctrl.gait.baseline, lo, hi) + 0.3 * want, atol=1e-6)
+    assert np.abs(command(-1.0, fade_network=False)[0] - stand).max() > 1e-3
+    np.testing.assert_array_equal(command(0.7)[0], command(0.7, fade_network=False)[0])      # fully in after a cycle
+
+
+def test_the_legs_are_slowed_only_while_walking_and_never_jump(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    legs = np.array(["hip" in j.dof or "knee" in j.dof for j in m.joints])
+    assert legs.sum() == 8
+    s = [np.array([0.05, 0, -1], np.float32), np.array([0, 0.2, 0], np.float32), np.zeros(17, np.float32)]
+    times = [-1.0] * 20 + [k * 0.025 for k in range(80)] + [-1.0] * 80
+    runs = {}
+    for slow in (0.0, wc.LEG_SLOW_S):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), leg_slow_s=slow)
+        runs[slow] = np.array([ctrl.step(*s, g)[1] for g in times])
+    raw, slowed = runs.values()
+    np.testing.assert_array_equal(raw[:, ~legs], slowed[:, ~legs])
+    np.testing.assert_array_equal(raw[:20], slowed[:20])                    # standing: untouched
+    w = slice(60, 100)
+    assert np.ptp(slowed[w][:, legs], 0).max() < 0.75 * np.ptp(raw[w][:, legs], 0).max()
+    np.testing.assert_allclose(raw[-1], slowed[-1], atol=1e-4)              # and back to the plain command
+    assert np.abs(np.diff(slowed, axis=0)).max() <= np.abs(np.diff(raw, axis=0)).max() + 1e-6
+    hang = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), motion_only=True)
+    assert hang.leg_slow_s == 0.0
+
+
+def _leaning(deg):
+    return np.array([np.sin(np.radians(deg)), 0.0, -np.cos(np.radians(deg))], np.float32)
+
+
+def test_the_first_step_waits_for_a_calm_robot_leaning_slightly_back():
+    """Leans measured on the robot on 12/28. The gate is a rule from sim; the robot still fell after passing it."""
+    still = np.zeros(3)
+
+    def start(lean, gyro=still, secs=1.5, per_deg=0.0):
+        s = wc.LeanStart(0.025)
+        for _ in range(int(secs / 0.025)):
+            s.update(_leaning(lean - per_deg * s.trim), gyro)
+        return s
+    assert all(start(x).ready for x in (-2.6, -3.7, -2.3))
+    assert not any(start(x).ready for x in (1.3, 3.3, 4.9))
+    moved = start(1.0, gyro=np.array([0, 0.5, 0]))
+    assert not start(-3.0, gyro=np.array([0, 0.5, 0])).ready and moved.trim == 0.0      # a push is not chased
+    # Bending the knees leans it back (1.3 deg per deg in sim) until it may start, slowly.
+    s = start(-0.5, secs=12, per_deg=1.3)
+    assert s.ready and 1.0 < s.trim < 2.5 and -4.5 < s.lean < -1.5
+    assert abs(start(3.0, secs=1.0).trim) <= 0.5 + 1e-6
+    # On the robot a degree of knee gives ~0.7 deg: good enough at the knee limit must start, not wait forever.
+    weak = start(-0.2, secs=20, per_deg=0.7)
+    assert weak.ready and weak.trim == 2.5
+    far = start(3.0, secs=20, per_deg=0.7)
+    assert far.trim == 2.5 and not far.ready and "too far FORWARD" in far.waiting_for()
+
+
+def test_the_knee_trim_moves_both_knees_and_nothing_else(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    s = [np.array([0.05, 0, -1], np.float32), np.array([0, 0.2, 0], np.float32), np.zeros(17, np.float32)]
+    out = []
+    for trim in (0.0, 2.0):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol))
+        ctrl.knee_trim_deg = trim
+        out.append(np.array([ctrl.step(*s, g)[1] for g in [-1.0] * 10 + [k * 0.025 for k in range(60)]]))
+    d, knees = np.degrees(out[1] - out[0]), np.array([j.dof.endswith("_knee") for j in m.joints])
+    assert knees.sum() == 2
+    np.testing.assert_allclose(d[:, ~knees], 0.0, atol=1e-5)
+    np.testing.assert_allclose(d[:, knees], 2.0, atol=1e-3)     # constant, standing and walking: no jump
+
+
+def test_smaller_steps_and_less_network_are_exactly_that(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    s = [np.array([0.05, 0, -1], np.float32), np.array([0, 0.2, 0], np.float32), np.zeros(17, np.float32)]
+
+    def run(**kw):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), leg_slow_s=0.0, **kw)
+        return np.array([ctrl.step(*s, g)[1] for g in [-1.0] * 40 + [k * 0.025 for k in range(80)]])
+    np.testing.assert_array_equal(run(), run(net_scale=1.0, step_scale=1.0))
+    still = run(net_scale=0.0, step_scale=0.0)                  # pose + law: standing, whatever the clock says
+    np.testing.assert_allclose(still[40:], np.tile(still[39], (80, 1)), atol=1e-4)
+    full, half = run(net_scale=0.0), run(net_scale=0.0, step_scale=0.5)
+    j = [d.dof for d in m.joints].index("waist_roll")           # no law on it: the motion alone
+    assert np.ptp(half[60:, j]) == pytest.approx(0.5 * np.ptp(full[60:, j]), rel=0.02)
+    with pytest.raises(ValueError):
+        run(step_scale=1.5)
+
+
+def test_steady_stepping_bends_the_knees_against_a_forward_lean_only(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    names = [j.dof for j in m.joints]
+    knees, waist = [names.index(k) for k in ("R_knee", "L_knee")], names.index("waist_pitch")
+    times = [-1.0] * 40 + [k * 0.025 for k in range(80)] + [-1.0] * 60
+
+    def run(lean, **kw):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), **{**wc.STEADY, **kw})
+        s = _leaning(lean), np.zeros(3, np.float32), np.zeros(17, np.float32)
+        return np.degrees([ctrl.step(*s, g)[1] for g in times])
+    extra = run(4.0) - run(4.0, lean_gain=0.0)
+    np.testing.assert_allclose(extra[80:120][:, knees], 6.0, atol=0.1)      # 1 deg per deg forward of -2
+    assert np.abs(extra[:40]).max() < 1e-4 and np.abs(extra[-20:]).max() < 1e-4 and np.abs(np.diff(extra, axis=0)).max() < 0.6
+    assert np.abs(np.delete(extra, knees, 1)).max() < 1e-4
+    np.testing.assert_allclose(run(-4.0), run(-4.0, lean_gain=0.0), atol=1e-4)
+    assert (run(30.0) - run(30.0, lean_gain=0.0)).max() <= wc.LEAN_KNEE_MAX_DEG + 1e-3
+    assert np.ptp(run(0.0)[40:, waist]) < 0.05 < 3.0 < np.ptp(run(0.0, hold_waist_pitch=False)[40:, waist])
 
 
 def test_the_tilt_filter_sees_through_steps_and_follows_a_real_lean():
@@ -141,8 +258,8 @@ def _limits(monkeypatch, path="config/joint_servo_map.yaml"):
     monkeypatch.setattr(hardware.ServoBus, "read_angle_limits", lambda self, sid: lim[int(sid)])
 
 
-def _args(bundle, tmp_path, log, *extra):
-    return ["--policy-npz", bundle, "--ramp-secs", "0.05", "--stand-secs", "0.3", "--walk-secs", "0.9", "--no-events",
+def _args(bundle, tmp_path, log, *extra, start_now=True):
+    return [*(["--start-now"] if start_now else []), "--policy-npz", bundle, "--ramp-secs", "0.05", "--stand-secs", "0.3", "--walk-secs", "0.9", "--no-events",
             "--imu-calib", str(tmp_path / "none.yaml"), "--log", str(log), *extra]
 
 
@@ -168,7 +285,8 @@ def test_walking_is_refused_before_torque_when_a_servo_is_too_narrow(bundle, tmp
 
 
 @pytest.mark.parametrize("flag", [["--posture", "x.yaml"], ["--residual-config", "config/stances/knee2.yaml"],
-                                  ["--hold-pose"], ["--trim", "waist_pitch=1"], ["--tau", "0.5"], ["--gait-speed", "0.5"]])
+                                  ["--hold-pose"], ["--trim", "waist_pitch=1"], ["--tau", "0.5"], ["--gait-speed", "0.5"],
+                                  ["--step-size", "2"], ["--steady", "--network", "0.5"]])
 def test_standing_options_are_refused_with_a_walking_bundle(bundle, tmp_path, monkeypatch, robot, capsys, flag):  # noqa: F811
     _limits(monkeypatch)
     _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, tmp_path / "w.csv", *flag))
@@ -199,6 +317,39 @@ def test_a_walking_run_stands_walks_stands_and_is_recorded(bundle, tmp_path, mon
     sent = np.array([[float(r[f"u_cmd.{d}"]) for d in DOFS] for r in rows])
     assert np.all(sent >= lo - 0.5) and np.all(sent <= hi + 0.5)
     assert robot["events"][-1] != ("torque", True) and set(robot["bus"]._ser.torque.values()) == {0}
+
+
+def test_an_upright_robot_is_not_walked(bundle, tmp_path, monkeypatch, robot):  # noqa: F811
+    """The fake robot stands at 0 deg and does not react to its knees: it must keep standing and say why."""
+    _limits(monkeypatch)
+    _stop_after(robot, 200)
+    log = tmp_path / "w.csv"
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, start_now=False))
+    console = frame_log.sidecar_path(log, "console.txt").read_text()
+    assert "[walk] waiting: leaning" in console and "WALKING\n" not in console.split("first step in")[1]
+    meta = json.loads(log.with_suffix(".meta.json").read_text())
+    assert meta["walk"]["lean_ready_deg"] == list(wc.LEAN_READY_DEG) and meta["walk"]["knee_trim_deg"] is None
+
+
+def test_a_waiting_robot_starts_by_itself_and_the_log_has_the_real_start(bundle, tmp_path, monkeypatch, robot):  # noqa: F811
+    """The path the robot runs. The fake robot stands at 0 deg, so the window is moved there."""
+    _limits(monkeypatch)
+    monkeypatch.setattr(wc, "LeanStart", functools.partial(wc.LeanStart, window=(-1.5, 1.5), calm_s=1.0))
+    _stop_after(robot, 130)
+    log = tmp_path / "w.csv"
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, "--steady", start_now=False))
+    console = frame_log.sidecar_path(log, "console.txt").read_text()
+    assert console.index("first step in") < console.index("[walk] WALKING") < console.index("started leaning")
+    walk = json.loads(log.with_suffix(".meta.json").read_text())["walk"]
+    assert isinstance(walk["knee_trim_deg"], float)
+    assert {k: walk[k] for k in wc.STEADY} == wc.STEADY
+    rows = [r for r in _read(log) if r[f"q_cmd.{DOFS[0]}"] != "nan"]
+    t = np.array([float(r["t_wall"]) for r in rows])
+    q = np.array([[float(r[f"q_cmd.{d}"]) for d in DOFS] for r in rows])
+    waist = DOFS.index("waist_roll")                            # the law never moves it: only the steps do
+    first = t[np.flatnonzero(np.abs(q[:, waist] - walk["baseline"][waist]) > 1e-3)[0]]
+    assert first - t[0] > 0.9                                   # calm_s, not the 0.3 s of --stand-secs
+    assert -0.03 < first - walk["gait_start_t_wall"] < 0.2
 
 
 def test_a_fall_while_walking_cuts_the_torque(bundle, tmp_path, monkeypatch, robot):  # noqa: F811
