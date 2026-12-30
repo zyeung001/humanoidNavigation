@@ -295,7 +295,7 @@ def main():
                         "still and leans slightly back; leaning forward it falls)")
     w.add_argument("--steady", action="store_true",
                    help="steady stepping: the programmed step at 0.8 size, the waist not pitching, the knees bending "
-                        "against a forward lean; NOT the trained network (walk_control.STEADY)")
+                        "against a lean, during the steps and after; NOT the trained network (walk_control.STEADY)")
     w.add_argument("--network", type=float, default=1.0, metavar="0..1",
                    help="how much of the trained network to use while walking; 0 = the stepping motion + the balance law")
     w.add_argument("--step-size", type=float, default=1.0, metavar="0..1", help="size of the stepping motion")
@@ -571,7 +571,7 @@ def main():
                 "period_s": walk.period, "stand_s": args.stand_secs, "walk_s": args.walk_secs,
                 "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s, "leg_slow_s": walker.leg_slow_s,
                 "net_scale": walker.net_scale, "step_scale": walker.step_scale,
-                "lean_gain": walker.lean_gain, "hold_waist_pitch": walker.hold_waist_pitch,
+                "lean_gain": walker.lean_gain, "lean_adjust": walker.lean_adjust, "hold_waist_pitch": walker.hold_waist_pitch,
                 "lean_ready_deg": None if starter is None else list(starter.window),
                 "knee_trim_deg": None,          # filled in at the first step
                 "baseline": walk.baseline.tolist(), "clamp": walk.clamp.tolist(),
@@ -915,8 +915,6 @@ def main():
                             gait_t0, since = time.monotonic(), -1.0
                             if step % 80 == 0:
                                 print(f"[walk] waiting: {starter.waiting_for()}", flush=True)
-                    elif starter is not None and since > args.walk_secs + 1.0:     # after the steps: 12/29 it stayed 7-8 deg back
-                        walker.knee_trim_deg = starter.update(pg, av)
                     now_state = "stand" if since < 0 else "walk" if since < args.walk_secs else "stopped"
                     if now_state != walk_state:
                         print("[walk] WALKING" if now_state == "walk" else
