@@ -60,6 +60,8 @@ class RobotLoop:
         self.env, self._features = env, env._proprioceptive_features
         env._proprioceptive_features = self._sense
         env._process_action = self._command
+        if getattr(env, "feedback", None) is not None:
+            env.feedback.turn_gain = env.feedback.lean_gain = 0.0       # the robot's code corrects here; twice of it tips the robot
         env.obs_delay_ms = None                     # the lateness is added here (late_ms), not twice
 
     def _sense(self):

@@ -226,6 +226,29 @@ def test_a_wrong_gyro_zero_does_not_steer_the_robot():
     assert abs(swing[1] - swing[0]) < 1.0                             # 0.08 rad/s would be 2.3 deg by now
 
 
+def test_scoring_with_the_robots_code_corrects_once(tmp_path, monkeypatch):
+    """12/30: the env added its own knee correction on top of WalkController's, and 7 instead of 12 of 24 stayed up."""
+    from export_policy import prior_deadband, prior_gain, save_bundle, walking_gait
+    from src.robustness.robot_loop import RobotLoop
+    out = tmp_path / "zero.npz"
+    save_bundle(str(out), dict(n_hidden=np.array(0), out_w=np.zeros((17, 231), np.float32), out_b=np.zeros(17, np.float32),
+                               obs_mean=np.zeros(231, np.float32), obs_var=np.ones(231, np.float32), clip_obs=np.array(50.0),
+                               epsilon=np.array(1e-8), prior_gain=prior_gain(CFG), prior_deadband=prior_deadband(CFG), **walking_gait(CFG)))
+    sent, lag = [], StandingEnv._apply_actuator_lag
+    monkeypatch.setattr(StandingEnv, "_apply_actuator_lag", lambda self, cmd: (sent.append(np.array(cmd)), lag(self, cmd))[1])
+    env, loop = _env(walk_stand_s=[0.5, 0.5], walk_pitch_moment=[0.3, 0.3]), RobotLoop(str(out))
+    loop.attach(env)
+    obs, bent = _reset(env), 0.0
+    for _ in range(80):
+        action = loop(obs)
+        obs, _, term, _, _ = env.step(action)
+        np.testing.assert_array_equal(sent[-1], loop._sent)
+        bent = max(bent, abs(loop.ctrl._adjust))
+        if term:
+            break
+    assert loop.ctrl.lean_gain == 1.0 and bent > 0.2
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
 def test_training_can_ask_windows_to_stay_awake():
     import ctypes
