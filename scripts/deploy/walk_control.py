@@ -60,6 +60,10 @@ runs the steps moved the balance point ~5 deg back, whatever lean they started f
 worked forward and stopped with the steps. In sim a moment of -0.1..-0.2 that stays on after the steps does the same. So the knees
 now correct both ways, keep doing so while it stands afterwards, and lean_adjust slowly finds the new balance point. Moments
 -0.3 / -0.15 / 0 / 0.3, 2 robots each: 8 of 8 up, 6 of 8 before. lean_adjust 0.8 lost one.
+IT DID NOT WALK. With that the fourth run stayed within 3 deg while stepping and for 28 s after, but its feet hardly left the floor:
+in sim that step, made for slower legs, lifts a whole sole in 0% of the swings and moves 0.3 cm/s. config/gaits/normal_step_v2.npz
+was searched on legs as fast as the robot's (bundle with that motion, a zeroed network and gait_leg_slow_s 0). Under --steady,
+moments -0.2..0.2, 3 s: size 0.8 15 of 16 up, lifts 26% and 14 cm; size 1.0 18 of 20 up, 55% and 18 cm.
 """
 
 from __future__ import annotations
@@ -81,13 +85,14 @@ JVEL_CLAMP = 4.0                # rad/s; the walk itself peaks at 2.5
 class WalkGait:
     """The clock and the motion. gait time < 0: standing on the baseline, clock stopped."""
 
-    def __init__(self, t, q, period, baseline, clamp, tau=0.3, hz=40.0, left_first=False):
+    def __init__(self, t, q, period, baseline, clamp, tau=0.3, hz=40.0, left_first=False, leg_slow_s=LEG_SLOW_S):
         self.t = np.asarray(t, dtype=np.float64)
         self.q = np.asarray(q, dtype=np.float32)
         self.period = float(period)
         self.baseline = np.asarray(baseline, dtype=np.float32)
         self.clamp = np.asarray(clamp, dtype=np.float32)
         self.tau, self.hz = float(tau), float(hz)
+        self.leg_slow_s = float(leg_slow_s)     # 0 in bundles trained on joints as fast as the robot's
         self.phase0 = 0.5 if left_first else 0.0
         n = len(self.baseline)
         if self.q.shape != (len(self.t), n) or self.clamp.shape != (n,):
@@ -183,7 +188,7 @@ class WalkController:
 
     `motion_only` plays the motion with no network and no feedback law (for a robot hanging in the air).
     `fade_network` False keeps the network on while standing, as in training (for comparing with the env).
-    `leg_slow_s` lags the hip and knee commands while walking; 0 for the training sim, whose joints lag already.
+    `leg_slow_s` lags the hip and knee commands while walking; None = what the bundle says; 0 for the old training sim, whose joints lag already.
     Never applied to motion_only.
     `net_scale`, `step_scale`: 0..1 of the network and of the motion's size, for finding on the robot (on a safety line)
     which part tips it over. 1 and 1 is the walk as trained.
@@ -192,7 +197,7 @@ class WalkController:
     `hold_waist_pitch`: leave the waist's fore-aft joint at its standing angle."""
 
     def __init__(self, m, policy, builder, gait: WalkGait, motion_only: bool = False, fade_network: bool = True,
-                 leg_slow_s: float = LEG_SLOW_S, net_scale: float = 1.0, step_scale: float = 1.0,
+                 leg_slow_s: float = None, net_scale: float = 1.0, step_scale: float = 1.0,
                  lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0):
         if not (0.0 <= net_scale <= 1.0 and 0.0 <= step_scale <= 1.0):
             raise ValueError(f"net_scale {net_scale:g} and step_scale {step_scale:g} must be between 0 and 1")
@@ -205,7 +210,7 @@ class WalkController:
         self.motion_only, self.fade_network = bool(motion_only), bool(fade_network)
         self.lo, self.hi = m.command_limits()
         builder.last_action = np.clip(gait.baseline, self.lo, self.hi).astype(np.float32)
-        self.leg_slow_s = 0.0 if motion_only else float(leg_slow_s)
+        self.leg_slow_s = 0.0 if motion_only else float(gait.leg_slow_s if leg_slow_s is None else leg_slow_s)
         self.legs = np.array([("hip" in j.dof or "knee" in j.dof) for j in m.joints])
         self.knees = np.array([j.dof.endswith("_knee") for j in m.joints])
         self.knee_trim_deg = 0.0            # set by LeanStart while standing, kept while walking

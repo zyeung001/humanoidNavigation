@@ -298,10 +298,13 @@ def main():
                         "against a lean, during the steps and after; NOT the trained network (walk_control.STEADY)")
     w.add_argument("--network", type=float, default=1.0, metavar="0..1",
                    help="how much of the trained network to use while walking; 0 = the stepping motion + the balance law")
-    w.add_argument("--step-size", type=float, default=1.0, metavar="0..1", help="size of the stepping motion")
+    w.add_argument("--step-size", type=float, default=None, metavar="0..1", help="size of the stepping motion")
     w.add_argument("--gait-speed", type=float, default=1.0, help="with --motion-only: 0.25 = four times slower")
     p.add_argument("--dry-run", action="store_true", help="no hardware: load, predict once with zero sensors, print")
     args = p.parse_args()
+    import walk_control as wc  # noqa: E402
+    if args.step_size is None:
+        args.step_size = wc.STEADY["step_scale"] if args.steady else 1.0
 
     # Recording starts FIRST, before anything can print or fail: the console is where a run
     # explains itself (warnings, the posture zero, a traceback), and a run that dies loading
@@ -333,7 +336,6 @@ def main():
         npol = NumpyPolicy.load(args.policy_npz)
         want_dim = OBS_DIM
         if npol.gait is not None:
-            import walk_control as wc  # noqa: E402
             want_dim += wc.PHASE_DIM
             walk = wc.WalkGait(**{k[len("gait_"):]: v for k, v in npol.gait.items()})
             refused = [f for f, on in (
@@ -350,9 +352,8 @@ def main():
             if not (0.0 <= args.network <= 1.0 and 0.0 <= args.step_size <= 1.0):
                 print("--network and --step-size go from 0 to 1 -- aborting.")
                 return
-            if args.steady and (args.motion_only or args.network != 1.0 or args.step_size != 1.0):
-                print("--steady sets the network and the step size itself: use it without --network, --step-size and "
-                      "--motion-only -- aborting.")
+            if args.steady and (args.motion_only or args.network != 1.0):
+                print("--steady turns the network off itself: use it without --network and --motion-only -- aborting.")
                 return
             if args.gait_speed != 1.0 and not args.motion_only:
                 print("--gait-speed only works with --motion-only: the policy balances at the trained speed -- aborting.")
@@ -387,7 +388,7 @@ def main():
     if walk is not None:
         tilt = wc.TiltFilter()
         walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only,
-                                   **(wc.STEADY if args.steady else
+                                   **({**wc.STEADY, "step_scale": args.step_size} if args.steady else
                                       dict(net_scale=args.network, step_scale=args.step_size)))
         starter = None if args.motion_only or args.start_now else wc.LeanStart(
             dt, window=wc.STEADY_READY_DEG if args.steady else wc.LEAN_READY_DEG)

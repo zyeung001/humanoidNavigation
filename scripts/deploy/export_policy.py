@@ -205,11 +205,12 @@ def walking_gait(config):
     if not cfg.get("clip_to_servo_limits"):
         raise SystemExit("this walking policy trained without clip_to_servo_limits: the robot would clip what sim did not")
     z = np.load(ROOT / cfg["walk_reference"])
+    timing = {} if cfg.get("walk_leg_slow_s") is None else {"gait_leg_slow_s": np.array(float(cfg["walk_leg_slow_s"]))}
     n = z["q"].shape[1]
     return dict(gait_t=z["t"], gait_q=z["q"].astype(np.float32), gait_period=np.array(float(z["period_s"])),
                 gait_baseline=np.asarray(cfg["residual_baseline"], np.float32),
                 gait_clamp=np.broadcast_to(np.asarray(cfg["residual_clamp"], np.float32), (n,)).copy(),
-                gait_tau=np.array(float(cfg["action_smoothing_tau"])), gait_hz=np.array(40.0))
+                gait_tau=np.array(float(cfg["action_smoothing_tau"])), gait_hz=np.array(40.0), **timing)
 
 
 def config_pose(config):

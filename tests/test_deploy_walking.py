@@ -380,3 +380,21 @@ def test_the_robot_in_the_loop_scores_through_the_robots_sensors(bundle):
     a, _, _ = loop._sensors
     assert ep["seed"] == 777000 and np.linalg.norm(a) > 0.1 and np.all(np.abs(a) <= 2.0)
     assert loop.env.prev_action == pytest.approx(loop._sent)
+
+
+@pytest.mark.parametrize("size", [None, 1.0])
+def test_steady_steps_can_be_made_bigger(bundle, tmp_path, monkeypatch, robot, size):  # noqa: F811
+    _limits(monkeypatch)
+    _stop_after(robot, 5)
+    log = tmp_path / "w.csv"
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, "--steady", *([] if size is None else ["--step-size", str(size)])))
+    walk = json.loads(log.with_suffix(".meta.json").read_text())["walk"]
+    assert walk["step_scale"] == (size or wc.STEADY["step_scale"]) and walk["net_scale"] == 0.0
+
+
+def test_a_bundle_says_how_much_its_legs_are_slowed(bundle, tmp_path):
+    m, d = SimRealMap(CAD_MAP), {k: v for k, v in np.load(bundle).items() if k not in ("format_version", "requires")}
+    fast = str(tmp_path / "fast.npz")
+    _export().save_bundle(fast, dict(d, gait_leg_slow_s=np.array(0.0)))
+    slow = [wc.WalkController(m, p, ObsBuilder(m, 0.025), _gait(p)).leg_slow_s for p in map(numpy_policy.NumpyPolicy.load, (bundle, fast))]
+    assert slow == [wc.LEG_SLOW_S, 0.0]
