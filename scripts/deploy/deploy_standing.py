@@ -389,7 +389,8 @@ def main():
         walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only,
                                    **(wc.STEADY if args.steady else
                                       dict(net_scale=args.network, step_scale=args.step_size)))
-        starter = None if args.motion_only or args.start_now else wc.LeanStart(dt)
+        starter = None if args.motion_only or args.start_now else wc.LeanStart(
+            dt, window=wc.STEADY_READY_DEG if args.steady else wc.LEAN_READY_DEG)
         print(f"WALKING: stand {args.stand_secs:g} s, walk {args.walk_secs:g} s, stand. {walk.period:g} s step cycle"
               + (f" at x{args.gait_speed:g}" if args.gait_speed != 1.0 else "") + ", right foot first. The feedback law stands, the network fades in with the steps." + ("  MOTION ONLY: no balance, the robot must HANG." if args.motion_only else ""))
 
@@ -914,6 +915,8 @@ def main():
                             gait_t0, since = time.monotonic(), -1.0
                             if step % 80 == 0:
                                 print(f"[walk] waiting: {starter.waiting_for()}", flush=True)
+                    elif starter is not None and since > args.walk_secs + 1.0:     # after the steps: 12/29 it stayed 7-8 deg back
+                        walker.knee_trim_deg = starter.update(pg, av)
                     now_state = "stand" if since < 0 else "walk" if since < args.walk_secs else "stopped"
                     if now_state != walk_state:
                         print("[walk] WALKING" if now_state == "walk" else
