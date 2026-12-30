@@ -572,7 +572,8 @@ def main():
                 "period_s": walk.period, "stand_s": args.stand_secs, "walk_s": args.walk_secs,
                 "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s, "leg_slow_s": walker.leg_slow_s,
                 "net_scale": walker.net_scale, "step_scale": walker.step_scale,
-                "lean_gain": walker.lean_gain, "lean_adjust": walker.lean_adjust, "hold_waist_pitch": walker.hold_waist_pitch,
+                "lean_gain": walker.lean_gain, "lean_adjust": walker.lean_adjust, "lean_after": walker.lean_after,
+                "hold_waist_pitch": walker.hold_waist_pitch,
                 "lean_ready_deg": None if starter is None else list(starter.window),
                 "knee_trim_deg": None,          # filled in at the first step
                 "baseline": walk.baseline.tolist(), "clamp": walk.clamp.tolist(),

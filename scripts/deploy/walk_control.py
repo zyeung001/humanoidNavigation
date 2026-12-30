@@ -76,7 +76,10 @@ JVEL_ALPHA = 1.0                # training had no joint-speed filter; the standi
 LEG_SLOW_S = 0.20               # s, first-order lag on the hip and knee commands while walking
 LEAN_READY_DEG = (-4.5, -1.5)    # forward lean the first step may start from (- = back)
 STEADY_READY_DEG = (-2.0, 1.0)   # ... with --steady
-STEADY = dict(net_scale=0.0, step_scale=0.8, lean_gain=1.0, lean_adjust=0.5, hold_waist_pitch=True)
+STEADY = dict(net_scale=0.0, step_scale=0.8, lean_gain=1.0, lean_adjust=0.5, lean_after=0.25, hold_waist_pitch=True)
+# lean_after: on 12/29 20:29 the robot rocked +-4 deg at 1.4 Hz for over a minute after the steps, with lean_gain still 1.0;
+# standing before them, without it, it was calm. Sim, gain 0.25 / 1 / 2 / 3 after the steps: pitch rate 1 / 2 / 4 / 7 deg/s rms,
+# all up at moments -0.15 and 0.15. Sim rocks far less than the robot (19 deg/s), so it shows the direction, not the size.
 LEAN_AIM_DEG, LEAN_KNEE_MAX_DEG, LEAN_TAU_S = 0.0, 12.0, 0.15       # what lean_gain steers to, its limit, its filter
 LEAN_BACK_MAX_DEG, LEAN_ADJUST_MAX_DEG = 8.0, 8.0      # limits of the correction against a backward lean, and of lean_adjust
 JVEL_CLAMP = 4.0                # rad/s; the walk itself peaks at 2.5
@@ -195,17 +198,20 @@ class WalkController:
     which part tips it over. 1 and 1 is the walk as trained.
     `lean_gain`: extra bend of both knees while walking, deg per deg of lean forward of LEAN_AIM_DEG; not slowed.
     `lean_adjust` (1/s): lean_gain works both ways and stays on after the steps, plus a bend that grows this fast per deg of lean.
+    `lean_after`: with lean_adjust, the lean_gain it eases to over one cycle after the last step; None = no change.
     `hold_waist_pitch`: leave the waist's fore-aft joint at its standing angle."""
 
     def __init__(self, m, policy, builder, gait: WalkGait, motion_only: bool = False, fade_network: bool = True,
                  leg_slow_s: float = None, net_scale: float = 1.0, step_scale: float = 1.0,
-                 lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0):
+                 lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0,
+                 lean_after: float = None):
         if not (0.0 <= net_scale <= 1.0 and 0.0 <= step_scale <= 1.0):
             raise ValueError(f"net_scale {net_scale:g} and step_scale {step_scale:g} must be between 0 and 1")
         self.net_scale, self.step_scale = float(net_scale), float(step_scale)
         self.lean_gain, self.hold_waist_pitch = float(lean_gain), bool(hold_waist_pitch)
         self._lean, self._lean_w = LEAN_AIM_DEG, 0.0
         self.lean_adjust, self._adjust, self._stepped = float(lean_adjust), 0.0, False
+        self.lean_after, self._after = (self.lean_gain if lean_after is None else float(lean_after)), 0.0
         self.waist_pitch = [j.dof for j in m.joints].index("waist_pitch")
         self.m, self.policy, self.builder, self.gait = m, policy, builder, gait
         self.motion_only, self.fade_network = bool(motion_only), bool(fade_network)
@@ -263,7 +269,9 @@ class WalkController:
         if self._stepped:
             self._adjust = float(np.clip(self._adjust + self.lean_adjust * dt * np.clip(off, -6.0, 6.0),
                                          -LEAN_ADJUST_MAX_DEG, LEAN_ADJUST_MAX_DEG))
-        return self._lean_w * float(np.clip(self.lean_gain * off, -LEAN_BACK_MAX_DEG, LEAN_KNEE_MAX_DEG)) + self._adjust
+            self._after = 0.0 if g >= 0.0 else min(1.0, self._after + dt / self.gait.period)
+        gain = self.lean_gain + self._after * (self.lean_after - self.lean_gain)
+        return self._lean_w * float(np.clip(gain * off, -LEAN_BACK_MAX_DEG, LEAN_KNEE_MAX_DEG)) + self._adjust
 
     def _slow_legs(self, applied, g: float):
         """The lag comes in with the network and goes out over one cycle after the last step, so nothing jumps."""

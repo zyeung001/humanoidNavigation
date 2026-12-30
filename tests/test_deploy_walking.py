@@ -195,7 +195,11 @@ def test_steady_stepping_bends_the_knees_against_a_lean_either_way_and_keeps_at_
         e = extra(lean)
         assert np.abs(e[:40]).max() < 1e-4 and np.abs(np.delete(e, knees, 1)).max() < 1e-4          # only while stepping, only knees
         np.testing.assert_allclose(e[119, knees], lean + 0.5 * lean * 2.0, atol=0.25)                # 1 per deg, and 0.5 a second
-        assert np.all(np.abs(e[-1, knees]) > np.abs(e[119, knees])) and np.abs(np.diff(e, axis=0)).max() < 0.6   # goes on after the steps
+        np.testing.assert_allclose(e[-1, knees], 0.25 * lean + 0.5 * lean * 3.5, atol=0.3)            # after them: softer, still adding up
+        hard = extra(lean, lean_after=None)
+        np.testing.assert_allclose(hard[-1, knees] - e[-1, knees], 0.75 * lean, atol=0.05)            # the 12/29 20:29 version, which rocked
+        np.testing.assert_allclose(hard[:120], e[:120], atol=1e-5)                                     # the steps themselves: unchanged
+        assert np.abs(np.diff(e, axis=0)).max() < 0.6                                                  # no jump
     back = extra(np.r_[np.full(120, -4.0), np.zeros(60)])
     np.testing.assert_allclose(back[-20:, knees], -4.0, atol=0.4)          # upright again: the 2 s x 0.5 x 4 deg it found stay
     assert extra(30.0).max() <= wc.LEAN_KNEE_MAX_DEG + wc.LEAN_ADJUST_MAX_DEG + 1e-3
