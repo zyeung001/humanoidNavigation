@@ -1,0 +1,29 @@
+# walk_true_legs continued on softer hips, from its 42.5M checkpoint.
+#
+# WHY (12/30/2026). First run of walk_true_legs on the robot (42.5M, --network 0.5, log 20261230_005207): it leaned back from 0.6 s of
+# stepping, -7 deg at 1.6 s, and fell backwards. The leg joints moved as in sim (hip rolls 18-19 deg, knees 22-25), but the body
+# rocked 4.8 deg from side to side where sim, with the 8-12 N m/rad this policy trained on, rocks 18. Bends of 10 / 6 / 4 / 2.5 give 17.7 /
+# 11.9 / 5.1 / 3.9: about 4 matches. On 3.5-5 the policy at half strength does not lift, and at full strength it lifts
+# ~1 cm but only 0-4 of 8 stay up. One run, so the range is wide around 4 and keeps the old values' low end.
+# The fall itself needed a backward moment of about -0.25 to -0.35 N m in sim: the range now reaches as far back as forward.
+#
+# THE REWARD, discounted return on these hips (3-5 / the whole range): the 42.5M network 92 / 164, the step alone 33 / 39, standing 44 / 43.
+# So it has to start from the trained network: from scratch, standing still would win.
+#
+# Score against the checkpoint it starts from, on THESE hips. Go on past 10M only if it stays up more without losing lift.
+experiment:
+  name: walk_soft_hips
+  base: config/experiments/walk_true_legs.yaml
+  description: walk_true_legs continued 20M steps on hip rolls that bend 3-9 N m/rad with 1-2.5 deg of play, pitched both ways alike.
+  hypothesis: The robot's hips are softer than the first training assumed; practised on them, the network can shift the weight far enough to lift the feet and stay up.
+  tags: [walking, real-robot, flex, periodic-gait, cad-true-body, normal-feet, true-legs, loose-hips, fine-tune]
+  resume:
+    model: runs/walk_true_legs-1230-0034/checkpoints/42500000/model.zip
+    vecnorm: runs/walk_true_legs-1230-0034/checkpoints/42500000/vecnorm.pkl
+    timesteps: 62500000
+overrides:
+  standing:
+    hip_play_deg: [1.0, 2.5]
+    hip_bend_nm: [3.0, 9.0]
+    walk_pitch_moment: [-0.35, 0.35]
+    walk_turn_gain: 1.0  # halves the turn that is left under a steady twist
