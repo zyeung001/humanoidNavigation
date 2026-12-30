@@ -291,6 +291,10 @@ class IMU:
     GYRO_XOUT_H = 0x33
     ACC_LSB_PER_G = 16384.0     # +/-2g default
     GYRO_LSB_PER_DPS = 131.0    # +/-250 dps default
+    # This sensor's own zero (rad/s, base frame) and how far a startup measurement may be from it. Median of 24 runs on
+    # 12/28-29; the still ones agree within 0.002, and 0.008 was measured in September. See calibrate_gyro_bias.
+    GYRO_ZERO = (-0.0053, -0.0095, 0.0243)
+    GYRO_ZERO_TOL = 0.004
 
     def __init__(self, bus: int = 1, addr: int = 0x68, axis_remap: np.ndarray | None = None):
         self.busnum, self.addr = bus, addr
@@ -381,6 +385,11 @@ class IMU:
         if the tilt it reports moved by more than max_tilt_deg between the start and end. Hand
         tremor with no net rotation passes, and averages out of the mean anyway. A 1 deg gate
         over a 1.5 s window caps the error at ~0.012 rad/s, inside the trained range.
+
+        AND THE SENSOR'S KNOWN ZERO. 0.012 rad/s is still too much while walking: the tilt filter turns it into
+        0.7 deg of lean that is not there, for the whole run. On 12/28-29 8 of 24 runs walked with a pitch zero more
+        than 0.004 off, one by 0.023 = 1.3 deg. The zero itself hardly moves, so a measurement further than GYRO_ZERO_TOL
+        from GYRO_ZERO on any axis means the robot was moving, and GYRO_ZERO is used.
         """
         n = max(20, int(seconds * hz))
         edge = 10
@@ -405,16 +414,24 @@ class IMU:
                 if attempt:
                     print(f"[imu] gyro calibrated on attempt {attempt + 1} "
                           f"(robot was still to {moved:.2f} deg)")
-                self.gyro_bias = bias
-                return self.gyro_bias
+                return self._checked_zero(bias)
             print(f"[imu] robot rotated {moved:.1f} deg during gyro calibration -- hold it STILL "
                   f"(try {attempt + 1}/{tries})")
         moved, bias = best
         err = np.radians(moved) / (n / hz)
         print(f"[imu] WARNING: never still for {n / hz:.1f} s. Using the stillest window "
               f"({moved:.1f} deg of rotation, so up to ~{err:.3f} rad/s of false gyro rate; "
-              f"the policy was trained for +-0.03). Consider restarting.")
-        self.gyro_bias = bias
+              f"the policy was trained for +-0.03).")
+        return self._checked_zero(bias)
+
+    def _checked_zero(self, bias) -> np.ndarray:
+        known = np.asarray(self.GYRO_ZERO, dtype=np.float32)
+        off = np.asarray(bias, dtype=np.float32) - known
+        if np.max(np.abs(off)) > self.GYRO_ZERO_TOL:
+            print(f"[imu] the robot was moving: that zero is {np.degrees(np.max(np.abs(off))):.1f} deg/s off this sensor's own. "
+                  f"Using the sensor's own instead. (If it really was still, or the IMU was replaced, measure GYRO_ZERO again.)")
+            bias = known
+        self.gyro_bias = np.asarray(bias, dtype=np.float32).copy()
         return self.gyro_bias
 
     def close(self):

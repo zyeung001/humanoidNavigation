@@ -195,7 +195,11 @@ def test_steady_stepping_bends_the_knees_against_a_lean_either_way_and_keeps_at_
         e = extra(lean)
         assert np.abs(e[:40]).max() < 1e-4 and np.abs(np.delete(e, knees, 1)).max() < 1e-4          # only while stepping, only knees
         np.testing.assert_allclose(e[119, knees], lean + 0.5 * lean * 2.0, atol=0.25)                # 1 per deg, and 0.5 a second
-        assert np.all(np.abs(e[-1, knees]) > np.abs(e[119, knees])) and np.abs(np.diff(e, axis=0)).max() < 0.6   # goes on after the steps
+        np.testing.assert_allclose(e[-1, knees], 0.25 * lean + 0.5 * lean * 3.5, atol=0.3)            # after them: softer, still adding up
+        hard = extra(lean, lean_after=None)
+        np.testing.assert_allclose(hard[-1, knees] - e[-1, knees], 0.75 * lean, atol=0.05)            # the 12/29 20:29 version, which rocked
+        np.testing.assert_allclose(hard[:120], e[:120], atol=1e-5)                                     # the steps themselves: unchanged
+        assert np.abs(np.diff(e, axis=0)).max() < 0.6                                                  # no jump
     back = extra(np.r_[np.full(120, -4.0), np.zeros(60)])
     np.testing.assert_allclose(back[-20:, knees], -4.0, atol=0.4)          # upright again: the 2 s x 0.5 x 4 deg it found stay
     assert extra(30.0).max() <= wc.LEAN_KNEE_MAX_DEG + wc.LEAN_ADJUST_MAX_DEG + 1e-3
@@ -335,7 +339,7 @@ def test_an_upright_robot_is_not_walked(bundle, tmp_path, monkeypatch, robot):  
     log = tmp_path / "w.csv"
     _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, start_now=False))
     console = frame_log.sidecar_path(log, "console.txt").read_text()
-    assert "[walk] waiting: leaning" in console and "WALKING\n" not in console.split("first step in")[1]
+    assert "[walk] waiting: hips leaning" in console and "WALKING\n" not in console.split("first step in")[1]
     meta = json.loads(log.with_suffix(".meta.json").read_text())
     assert meta["walk"]["lean_ready_deg"] == list(wc.LEAN_READY_DEG) and meta["walk"]["knee_trim_deg"] is None
 
@@ -348,7 +352,7 @@ def test_a_waiting_robot_starts_by_itself_and_the_log_has_the_real_start(bundle,
     log = tmp_path / "w.csv"
     _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, "--steady", start_now=False))
     console = frame_log.sidecar_path(log, "console.txt").read_text()
-    assert console.index("first step in") < console.index("[walk] WALKING") < console.index("started leaning")
+    assert console.index("first step in") < console.index("[walk] WALKING") < console.index("started with the hips leaning")
     walk = json.loads(log.with_suffix(".meta.json").read_text())["walk"]
     assert isinstance(walk["knee_trim_deg"], float)
     assert {k: walk[k] for k in wc.STEADY} == wc.STEADY
@@ -380,3 +384,74 @@ def test_the_robot_in_the_loop_scores_through_the_robots_sensors(bundle):
     a, _, _ = loop._sensors
     assert ep["seed"] == 777000 and np.linalg.norm(a) > 0.1 and np.all(np.abs(a) <= 2.0)
     assert loop.env.prev_action == pytest.approx(loop._sent)
+
+
+@pytest.mark.parametrize("size", [None, 1.0])
+def test_steady_steps_can_be_made_bigger(bundle, tmp_path, monkeypatch, robot, size):  # noqa: F811
+    _limits(monkeypatch)
+    _stop_after(robot, 5)
+    log = tmp_path / "w.csv"
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, "--steady", *([] if size is None else ["--step-size", str(size)])))
+    walk = json.loads(log.with_suffix(".meta.json").read_text())["walk"]
+    assert walk["step_scale"] == (size or wc.STEADY["step_scale"]) and walk["net_scale"] == 0.0
+
+
+def test_a_bundle_says_how_much_its_legs_are_slowed(bundle, tmp_path):
+    m, d = SimRealMap(CAD_MAP), {k: v for k, v in np.load(bundle).items() if k not in ("format_version", "requires")}
+    fast = str(tmp_path / "fast.npz")
+    _export().save_bundle(fast, dict(d, gait_leg_slow_s=np.array(0.0)))
+    slow = [wc.WalkController(m, p, ObsBuilder(m, 0.025), _gait(p)).leg_slow_s for p in map(numpy_policy.NumpyPolicy.load, (bundle, fast))]
+    assert slow == [wc.LEG_SLOW_S, 0.0]
+
+
+def _fake_imu(monkeypatch, rate, turning=0.0):
+    """A real hardware.IMU whose gyro reads its own zero + `rate` (rad/s, y) and whose accelerometer turns at `turning`."""
+    imu, n = hardware.IMU(), [0]
+    monkeypatch.setattr(hardware.time, "sleep", lambda s: None)
+
+    def pg():
+        n[0] += 1
+        a = turning * n[0]
+        return np.array([np.sin(a), 0.0, -np.cos(a)], np.float32)
+    imu._read_gyro_rads = lambda: np.asarray(hardware.IMU.GYRO_ZERO, np.float32) + np.array([0, rate, 0], np.float32)
+    imu.projected_gravity = pg
+    return imu
+
+
+def test_a_gyro_zero_taken_while_the_robot_moved_is_not_used(monkeypatch, capsys):
+    zero = np.array(hardware.IMU.GYRO_ZERO)
+    np.testing.assert_allclose(_fake_imu(monkeypatch, 0.002).calibrate_gyro_bias(1.5), zero + [0, 0.002, 0], atol=1e-5)
+    assert "moving" not in capsys.readouterr().out                             # still: what it measured
+    for rate, turning in ((0.0233, 0.0), (0.2, 0.01)):                         # 12/29 18:28 passed the tilt check; one that did not
+        np.testing.assert_allclose(_fake_imu(monkeypatch, rate, turning).calibrate_gyro_bias(1.5), zero, atol=1e-6)
+        assert "was moving" in capsys.readouterr().out
+
+
+def test_steady_stepping_steers_back_to_the_heading_it_started_with(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    yaws = [[j.dof for j in m.joints].index(k) for k in ("R_hip_yaw", "L_hip_yaw")]
+    times = [-1.0] * 20 + [k * 0.025 for k in range(104)]                      # 4 cycles
+
+    def run(rate_deg_s, **kw):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), **{**wc.STEADY, **kw})
+        w = np.array([0, 0, np.radians(rate_deg_s)], np.float32)
+        q = np.degrees([ctrl.step(_leaning(0.0), w, np.zeros(17, np.float32), g)[1] for g in times])
+        return ctrl, q - run.base if hasattr(run, "base") else q
+    run.base = run(0.0, turn_gain=0.0)[1]
+    ctrl, left = run(8.0)
+    assert ctrl.turned_deg == pytest.approx(8.0 * 2.6, abs=0.3)                # + = left; nothing counted while standing
+    s = np.sin(2 * np.pi * np.array([ctrl.gait.phase(g) for g in times]))
+    late = slice(-26, None)
+    assert np.dot(left[late, yaws[0]], s[late]) > 1.0 > -1.0 > np.dot(left[late, yaws[1]], s[late])      # R with sin, L against = right turn
+    np.testing.assert_allclose(left[:, yaws[0]], -left[:, yaws[1]], atol=1e-3)
+    assert np.abs(np.delete(left, yaws, 1)).max() < 1e-3 and np.abs(left[:20]).max() < 1e-6              # only the hip yaws, only stepping
+    np.testing.assert_allclose(run(-8.0)[1], -left, atol=1e-2)
+    assert np.abs(run(200.0)[1]).max() <= wc.TURN_MAX_DEG + 1e-3
+    trim = run(0.0, turn_trim=2.0)[1]
+    assert np.dot(trim[late, yaws[0]], s[late]) > 1.0 and np.abs(trim).max() <= 2.0 + 1e-3               # + = right, with no turn measured
+
+
+def test_a_turn_trim_out_of_range_is_refused(bundle, tmp_path, monkeypatch, robot, capsys):  # noqa: F811
+    _limits(monkeypatch)
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, tmp_path / "w.csv", "--steady", "--turn-trim", "20"))
+    assert "--turn-trim goes from" in capsys.readouterr().out

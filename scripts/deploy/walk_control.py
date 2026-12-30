@@ -60,6 +60,10 @@ runs the steps moved the balance point ~5 deg back, whatever lean they started f
 worked forward and stopped with the steps. In sim a moment of -0.1..-0.2 that stays on after the steps does the same. So the knees
 now correct both ways, keep doing so while it stands afterwards, and lean_adjust slowly finds the new balance point. Moments
 -0.3 / -0.15 / 0 / 0.3, 2 robots each: 8 of 8 up, 6 of 8 before. lean_adjust 0.8 lost one.
+IT DID NOT WALK. With that the fourth run stayed within 3 deg while stepping and for 28 s after, but its feet hardly left the floor:
+in sim that step, made for slower legs, lifts a whole sole in 0% of the swings and moves 0.3 cm/s. config/gaits/normal_step_v2.npz
+was searched on legs as fast as the robot's (bundle with that motion, a zeroed network and gait_leg_slow_s 0). Under --steady,
+moments -0.2..0.2, 3 s: size 0.8 15 of 16 up, lifts 26% and 14 cm; size 1.0 18 of 20 up, 55% and 18 cm.
 """
 
 from __future__ import annotations
@@ -72,9 +76,16 @@ JVEL_ALPHA = 1.0                # training had no joint-speed filter; the standi
 LEG_SLOW_S = 0.20               # s, first-order lag on the hip and knee commands while walking
 LEAN_READY_DEG = (-4.5, -1.5)    # forward lean the first step may start from (- = back)
 STEADY_READY_DEG = (-2.0, 1.0)   # ... with --steady
-STEADY = dict(net_scale=0.0, step_scale=0.8, lean_gain=1.0, lean_adjust=0.5, hold_waist_pitch=True)
+STEADY = dict(net_scale=0.0, step_scale=0.8, lean_gain=1.0, lean_adjust=0.5, lean_after=0.25, hold_waist_pitch=True, turn_gain=0.5)
+# turn_gain: with nothing attached the robot turned left 24 deg (size 0.8) and 41 deg (1.0) in 3 s (12/29 23:16, 23:17). In sim 1 deg of
+# hip-yaw swing in step with sin(phase) turns it ~9 deg in 3 s, either way; a quarter cycle earlier does nearly nothing. A steady
+# 0.2 N m twist, 4 robots: 21 deg turned without, 8 with gain 0.3, 0-1 with 0.3-0.5 and turn_trim 2. Gain 1 on the unaveraged heading overcorrects.
+# lean_after: on 12/29 20:29 the robot rocked +-4 deg at 1.4 Hz for over a minute after the steps, with lean_gain still 1.0;
+# standing before them, without it, it was calm. Sim, gain 0.25 / 1 / 2 / 3 after the steps: pitch rate 1 / 2 / 4 / 7 deg/s rms,
+# all up at moments -0.15 and 0.15. Sim rocks far less than the robot (19 deg/s), so it shows the direction, not the size.
 LEAN_AIM_DEG, LEAN_KNEE_MAX_DEG, LEAN_TAU_S = 0.0, 12.0, 0.15       # what lean_gain steers to, its limit, its filter
 LEAN_BACK_MAX_DEG, LEAN_ADJUST_MAX_DEG = 8.0, 8.0      # limits of the correction against a backward lean, and of lean_adjust
+TURN_MAX_DEG = 12.0             # most the hip yaws swing to hold the heading
 JVEL_CLAMP = 4.0                # rad/s; the walk itself peaks at 2.5
 
 
@@ -167,9 +178,10 @@ class LeanStart:
         return self.trim
 
     def waiting_for(self) -> str:
-        """For the person holding the robot."""
+        """For the person holding the robot. HIPS: the IMU is on the pelvis, and the standing pose holds the upper body 7 deg
+        further back, so hips 3 deg forward look like a robot leaning 4 deg back (12/29)."""
         way = "forward" if self.lean > 0 else "back"
-        txt = f"leaning {abs(self.lean):.1f} deg {way}, knees {self.trim:+.1f} deg"
+        txt = f"hips leaning {abs(self.lean):.1f} deg {way}, knees {self.trim:+.1f} deg"
         if self.window[0] <= self.lean <= self.window[1]:
             return txt + ": good, now it must stay still for a second"
         if self.trim >= self.trim_deg[1] and self.lean > self.window[1]:
@@ -190,17 +202,25 @@ class WalkController:
     which part tips it over. 1 and 1 is the walk as trained.
     `lean_gain`: extra bend of both knees while walking, deg per deg of lean forward of LEAN_AIM_DEG; not slowed.
     `lean_adjust` (1/s): lean_gain works both ways and stays on after the steps, plus a bend that grows this fast per deg of lean.
+    `turn_gain`: hold the heading of the first step: swing the hip yaws this many deg per deg turned (gyro, mean of the last
+    cycle), at most TURN_MAX_DEG. `turn_trim` (deg): a swing always added, + turns right, for a robot that always turns left.
+    `lean_after`: with lean_adjust, the lean_gain it eases to over one cycle after the last step; None = no change.
     `hold_waist_pitch`: leave the waist's fore-aft joint at its standing angle."""
 
     def __init__(self, m, policy, builder, gait: WalkGait, motion_only: bool = False, fade_network: bool = True,
                  leg_slow_s: float = None, net_scale: float = 1.0, step_scale: float = 1.0,
-                 lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0):
+                 lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0,
+                 lean_after: float = None, turn_gain: float = 0.0, turn_trim: float = 0.0):
         if not (0.0 <= net_scale <= 1.0 and 0.0 <= step_scale <= 1.0):
             raise ValueError(f"net_scale {net_scale:g} and step_scale {step_scale:g} must be between 0 and 1")
         self.net_scale, self.step_scale = float(net_scale), float(step_scale)
         self.lean_gain, self.hold_waist_pitch = float(lean_gain), bool(hold_waist_pitch)
         self._lean, self._lean_w = LEAN_AIM_DEG, 0.0
         self.lean_adjust, self._adjust, self._stepped = float(lean_adjust), 0.0, False
+        self.lean_after, self._after = (self.lean_gain if lean_after is None else float(lean_after)), 0.0
+        self.turn_gain, self.turn_trim = float(turn_gain), float(turn_trim)
+        self.turned_deg, self._turns = 0.0, []                          # + = turned left since the first step
+        self.hip_yaws = [[j.dof for j in m.joints].index(k) for k in ("R_hip_yaw", "L_hip_yaw")]
         self.waist_pitch = [j.dof for j in m.joints].index("waist_pitch")
         self.m, self.policy, self.builder, self.gait = m, policy, builder, gait
         self.motion_only, self.fade_network = bool(motion_only), bool(fade_network)
@@ -224,6 +244,7 @@ class WalkController:
         if self.hold_waist_pitch:
             q_ref = q_ref.copy()
             q_ref[self.waist_pitch] = self.gait.baseline[self.waist_pitch]
+        q_ref = self._hold_heading(q_ref, proj_grav, ang_vel, g)
         raw = q_ref.copy()
         if not self.motion_only:
             self.q_prior = self.policy.prior_term(frame)
@@ -242,6 +263,20 @@ class WalkController:
             self.sent = np.clip(self._lagged + self.knees * np.radians(knee), self.lo, self.hi).astype(np.float32)
         return self.m.rad_to_units(self.sent), self.sent
 
+    def _hold_heading(self, q_ref, proj_grav, ang_vel, g: float):
+        """Turn back towards the heading of the first step."""
+        if (self.turn_gain <= 0.0 and not self.turn_trim) or self.motion_only or g < 0.0:
+            return q_ref
+        up = -np.asarray(proj_grav, dtype=np.float64)
+        rate = float(np.dot(ang_vel, up) / max(np.linalg.norm(up), 1e-6))
+        self.turned_deg += np.degrees(rate) / self.gait.hz
+        self._turns = (self._turns + [self.turned_deg])[-int(round(self.gait.period * self.gait.hz)):]
+        swing = np.clip(self.turn_trim + self.turn_gain * np.mean(self._turns), -TURN_MAX_DEG, TURN_MAX_DEG)
+        swing = np.radians(swing) * self.gait.fade(g) * np.sin(2.0 * np.pi * self.gait.phase(g))
+        q_ref = q_ref.copy()
+        q_ref[self.hip_yaws] += np.array([swing, -swing], dtype=np.float32)
+        return q_ref
+
     def _lean_knee(self, proj_grav, g: float) -> float:
         """Extra knee bend (deg) against a lean: in with the steps; out over one cycle after them unless lean_adjust is on."""
         if self.lean_gain <= 0.0 or self.motion_only:
@@ -258,7 +293,9 @@ class WalkController:
         if self._stepped:
             self._adjust = float(np.clip(self._adjust + self.lean_adjust * dt * np.clip(off, -6.0, 6.0),
                                          -LEAN_ADJUST_MAX_DEG, LEAN_ADJUST_MAX_DEG))
-        return self._lean_w * float(np.clip(self.lean_gain * off, -LEAN_BACK_MAX_DEG, LEAN_KNEE_MAX_DEG)) + self._adjust
+            self._after = 0.0 if g >= 0.0 else min(1.0, self._after + dt / self.gait.period)
+        gain = self.lean_gain + self._after * (self.lean_after - self.lean_gain)
+        return self._lean_w * float(np.clip(gain * off, -LEAN_BACK_MAX_DEG, LEAN_KNEE_MAX_DEG)) + self._adjust
 
     def _slow_legs(self, applied, g: float):
         """The lag comes in with the network and goes out over one cycle after the last step, so nothing jumps."""
