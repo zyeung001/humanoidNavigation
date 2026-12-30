@@ -1,41 +1,52 @@
-# walk_normal_feet again, from scratch, on a simulated robot that falls the way the real one does.
+# walk_normal_feet again, from scratch, on a simulated robot that moves the way the real one does.
 #
-# WHY (12/29/2026). walk_normal_feet walks in sim and falls on the robot: every walk with the network on pitched forward from
-# ~0.6 s. Two differences were found.
+# WHY (12/29-30/2026). walk_normal_feet walks in sim and falls on the robot; with the network off the robot stays up but its feet
+# do not lift. Three differences were found.
 #   1. The simulated legs were too slow: they counted the servo lag twice. At the 0.65 s step cycle (hanging robot, 12/28):
 #                         follows the command by     late by
 #        robot                 x0.74-1.02            87-119 ms
 #        old simulated legs    x0.37                 245 ms
 #        these                 x0.87                 90 ms (before the small random lag of walk_actuator.yaml)
-#      The waist roll was late too (213 ms against 75-87) and is corrected the same way.
-#   2. Something pitches the real robot forward while it steps. Its cause is NOT known. A constant 0.2-0.3 N m on the pelvis makes
-#      sim creep and fall about as the robot does, so every episode draws one from -0.1 to 0.4. A stand-in, not a measurement.
-# Also as on the robot now: tilt from accelerometer + gyro, 5-30 ms old sensors, encoder steps, the network fading in with the steps.
+#   2. The hips were rigid. The real hip-roll servos have gear play and bend (scripts/model/make_loose_legs.py), so the body rocks
+#      ~1 deg where the old model rocked 6 and the feet stay down. Play of +-1-2 deg and 8-12 N m/rad per episode.
+#   3. Something pitches, and something turns, the real robot while it steps. Neither cause is known: every episode draws a forward
+#      moment, a twist and a side weight, all both ways. Stand-ins, not measurements.
+# Also as on the robot now: tilt from accelerometer + gyro, 5-30 ms old sensors, encoder steps, the network fading in with the
+# steps, and the joint zeros of the robot (the older flexible-waist models' home pose was one number short, so the waist and arm
+# angles the network read were up to 10 deg off those of the robot).
 #
-# THE MOTION HAD TO CHANGE. normal_step_v1 was found on the slow legs; on these it falls 8 of 8, and slowed down it stays up but
-# the feet do not lift. normal_step_v2 = v1 with its size, timing, waist and a ~2.6 deg knee offset (leans it back) searched
-# again. Alone, 8 robots x 10 s, forward moment 0 / 0.2 / 0.35 N m: up 5 / 5 / 0, feet lift 49 / 39 / 17% of swings, torso swing
-# 18-20 deg. Staying up against the moment is what the network has to learn.
+# THE STEP. loose_leg_step_v3 was searched on such legs; _waist is the same with the waist not pitching. The network trains on top
+# of the robot's --steady corrections (walk_lean_*, walk_turn_gain; src/environments/walk_feedback.py), carried in the bundle.
+# With NO network, 16 robots x 9 s: without the corrections 5 up; with them 5-6 up with every fault on, 12-13 up with none, sole
+# peak median ~3-5 mm, 40-55 cm forward. That is the baseline a trained network has to beat, in the same test.
 #
-# THE REWARD WAS CHECKED FIRST (discounted return, 16 random episodes). With walk_normal_feet's weights standing still beat
-# stepping (47 against 43): a shuffle waiting to happen. Clearance 6 -> 10 and 5 missed swings instead of 7: the motion 57, with
-# starting noise 58, standing still 45, half the motion 45.
+# THE REWARD WAS CHECKED FIRST (discounted return, 16 random episodes): the motion 73, with starting noise 59, half the motion 44,
+# standing still 45. A swing counts as lifted from 3 mm (was 5): on these legs a good step peaks at 3-5.
 #
-# Do NOT start from walk_normal_feet's weights: they learned to over-command slow legs.
+# Do NOT start from walk_normal_feet's weights: they learned to over-command slow, rigid legs.
 #
 experiment:
   name: walk_true_legs
   base: config/experiments/walk_normal_feet.yaml
-  description: walk_normal_feet from scratch on legs and waist that move as the robot's do, with the robot's tilt sensing and delay and a forward moment while stepping.
-  hypothesis: The last policy over-commanded slow simulated legs and never felt the pull that tips the real robot forward; trained with both corrected, it can walk 3 s on the robot unaided.
-  tags: [walking, real-robot, flex, periodic-gait, scratch, cad-true-body, normal-feet, true-legs]
+  description: walk_normal_feet from scratch on legs that move, give and sag as the robot's do, with its sensing and delay, over the --steady corrections, pushed and twisted both ways.
+  hypothesis: The last policy over-commanded slow simulated legs and never felt the pull that tips the real robot forward; nor had hips with play; trained with all of it, it can lift its feet and walk 3 s on the robot unaided.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, cad-true-body, normal-feet, true-legs, loose-hips]
 overrides:
   standing:
-    xml_file: models/humanoid_real_cad_true_legs.xml  # joint damping 3 -> 1
+    xml_file: models/humanoid_real_cad_loose_legs.xml  # joint damping 3 -> 1, play + bend at the hip roll
     actuator_profiles: config/walk_actuator.yaml  # the lag is in the joints now; never with measured_actuator.yaml
     actuator_profile_jitter: 0.5
     walk_leg_slow_s: 0.0  # written into the bundle: the Pi must not slow these legs
-    walk_reference: config/gaits/normal_step_v2.npz
+    walk_reference: config/gaits/loose_leg_step_v3_waist.npz
+    walk_period_s: 0.625
+    walk_lift_m: 0.003
+    hip_play_deg: [1.0, 2.0]  # +- this, each leg its own
+    hip_bend_nm: [8.0, 12.0]  # N m/rad
+    walk_turn_gain: 0.5  # the --steady corrections, under the network
+    walk_lean_gain: 1.0
+    walk_lean_adjust: 0.5
+    walk_twist_moment: [-0.2, 0.2]  # N m
+    walk_side_weight_mm: [-10.0, 10.0]  # the whole robot's COM
     joint_map: config/joint_servo_map.yaml  # the robot's own limits, arms included
     walk_pitch_moment: [-0.2, 0.35]  # N m, + tips it forward; a stand-in, see above
     walk_network_fade: true  # as on the robot: the feedback law stands, the network fades in
@@ -48,7 +59,7 @@ overrides:
     obs_jvel_clamp: 4.0
     obs_encoder_quant: 0.00511  # one servo unit, rad
     bias_angvel: 0.015
-    walk_missed_swings: 5  # 3.3 s
+    walk_missed_swings: 5  # 3.1 s
     walk_periodic: {alive: 1.0, clearance: 10.0, clearance_m: 0.01, sway: 0.1, waist_rate: 0.1, saturation: 3.0, slip: 9.0,
                     torso_lean: 15.0, torso_lean_free_deg: 10.0, torso_lean_rate: 0.15, landing: 1.0, landing_free: 1.5}
     policy_kwargs: {log_std_init: -3.2}

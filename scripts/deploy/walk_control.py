@@ -92,7 +92,8 @@ JVEL_CLAMP = 4.0                # rad/s; the walk itself peaks at 2.5
 class WalkGait:
     """The clock and the motion. gait time < 0: standing on the baseline, clock stopped."""
 
-    def __init__(self, t, q, period, baseline, clamp, tau=0.3, hz=40.0, left_first=False, leg_slow_s=LEG_SLOW_S):
+    def __init__(self, t, q, period, baseline, clamp, tau=0.3, hz=40.0, left_first=False, leg_slow_s=LEG_SLOW_S,
+                 turn_gain=0.0, lean_gain=0.0, lean_adjust=0.0):
         self.t = np.asarray(t, dtype=np.float64)
         self.q = np.asarray(q, dtype=np.float32)
         self.period = float(period)
@@ -100,6 +101,8 @@ class WalkGait:
         self.clamp = np.asarray(clamp, dtype=np.float32)
         self.tau, self.hz = float(tau), float(hz)
         self.leg_slow_s = float(leg_slow_s)     # 0 in bundles trained on joints as fast as the robot's
+        # The corrections the network trained on top of (walk_true_legs.yaml): WalkController uses them unless told otherwise.
+        self.turn_gain, self.lean_gain, self.lean_adjust = float(turn_gain), float(lean_gain), float(lean_adjust)
         self.phase0 = 0.5 if left_first else 0.0
         n = len(self.baseline)
         if self.q.shape != (len(self.t), n) or self.clamp.shape != (n,):
@@ -200,6 +203,7 @@ class WalkController:
     Never applied to motion_only.
     `net_scale`, `step_scale`: 0..1 of the network and of the motion's size, for finding on the robot (on a safety line)
     which part tips it over. 1 and 1 is the walk as trained.
+    `lean_gain`, `lean_adjust`, `turn_gain`: None = what the bundle says (0 in bundles that trained without them).
     `lean_gain`: extra bend of both knees while walking, deg per deg of lean forward of LEAN_AIM_DEG; not slowed.
     `lean_adjust` (1/s): lean_gain works both ways and stays on after the steps, plus a bend that grows this fast per deg of lean.
     `turn_gain`: hold the heading of the first step: swing the hip yaws this many deg per deg turned (gyro, mean of the last
@@ -209,10 +213,15 @@ class WalkController:
 
     def __init__(self, m, policy, builder, gait: WalkGait, motion_only: bool = False, fade_network: bool = True,
                  leg_slow_s: float = None, net_scale: float = 1.0, step_scale: float = 1.0,
-                 lean_gain: float = 0.0, hold_waist_pitch: bool = False, lean_adjust: float = 0.0,
-                 lean_after: float = None, turn_gain: float = 0.0, turn_trim: float = 0.0):
+                 lean_gain: float = None, hold_waist_pitch: bool = False, lean_adjust: float = None,
+                 lean_after: float = None, turn_gain: float = None, turn_trim: float = 0.0):
         if not (0.0 <= net_scale <= 1.0 and 0.0 <= step_scale <= 1.0):
             raise ValueError(f"net_scale {net_scale:g} and step_scale {step_scale:g} must be between 0 and 1")
+        if lean_gain is None and gait.lean_gain > 0.0 and lean_after is None:
+            lean_after = STEADY["lean_after"]           # after the steps the robot stands on the law alone, as with --steady
+        lean_gain = gait.lean_gain if lean_gain is None else lean_gain
+        lean_adjust = gait.lean_adjust if lean_adjust is None else lean_adjust
+        turn_gain = gait.turn_gain if turn_gain is None else turn_gain
         self.net_scale, self.step_scale = float(net_scale), float(step_scale)
         self.lean_gain, self.hold_waist_pitch = float(lean_gain), bool(hold_waist_pitch)
         self._lean, self._lean_w = LEAN_AIM_DEG, 0.0

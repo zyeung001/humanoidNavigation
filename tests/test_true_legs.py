@@ -10,6 +10,7 @@ import pytest
 
 from src.environments.imu_tilt import TiltEstimate
 from src.environments.real_walking_env import make_real_walking_env
+from src.environments.standing_env import StandingEnv
 from src.training.experiment import load_experiment
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +59,9 @@ def test_hanging_joints_follow_the_step_cycle_as_the_robots_did():
         k = t >= 1.3
         z = 2 * np.mean((np.array(q)[k] - np.mean(np.array(q)[k])) * np.exp(-1j * w * t[k])) / (0.12 * -1j)
         late = -np.angle(z) / w * 1000
-        assert 0.74 <= abs(z) <= 1.05 and 70 <= late <= 120, (j, abs(z), late)
+        # Hanging, the leg rests on one side of the hip-roll play and swings on its bend: 0.69-0.93 over the range drawn. The looseness
+        # was fitted to the robot STANDING (its hips follow, its body hardly rocks), so the hip rolls get a wider band here.
+        assert (0.65 if j in (0, 4) else 0.74) <= abs(z) <= 1.05 and 70 <= late <= 120, (j, abs(z), late)
 
 
 def test_training_tilt_is_the_robots_filter():
@@ -85,7 +88,7 @@ def test_training_tilt_reads_a_still_robot_right_and_is_jolted_by_steps():
 
 @pytest.mark.parametrize("yaw", [0.0, 1.2])
 def test_the_moment_pitches_forward_fades_in_and_the_critic_sees_it(yaw):
-    env = _env(walk_pitch_moment=[0.3, 0.3], walk_stand_s=[0.5, 0.5])
+    env = _env(walk_pitch_moment=[0.3, 0.3], walk_stand_s=[0.5, 0.5], walk_twist_moment=[0.1, 0.1])
     obs = _reset(env)
     assert obs.shape == env.observation_space.shape
     assert obs[-1] == pytest.approx(5 * 0.3)                         # the critic's last entry; the actor's part stops before it
@@ -98,7 +101,7 @@ def test_the_moment_pitches_forward_fades_in_and_the_critic_sees_it(yaw):
         seen.append(d.xfrc_applied[1].copy())
     seen = np.array(seen)
     assert np.all(seen[:19] == 0.0)
-    np.testing.assert_allclose(seen[-1], [0, 0, 0, -0.3 * np.sin(yaw), 0.3 * np.cos(yaw), 0], atol=0.02)
+    np.testing.assert_allclose(seen[-1], [0, 0, 0, -0.3 * np.sin(yaw), 0.3 * np.cos(yaw), 0.1], atol=0.02)
     _reset(env)
     assert np.all(d.xfrc_applied[1] == 0.0)
 
@@ -119,7 +122,7 @@ def test_the_network_is_off_while_standing_and_fades_in():
 
 def test_the_older_configs_are_untouched():
     cfg = load_experiment(str(ROOT / "config" / "experiments" / "walk_normal_feet.yaml")).task_cfg("standing")
-    assert not {"walk_pitch_moment", "obs_tilt_filter_s", "walk_network_fade", "walk_leg_slow_s"} & set(cfg)
+    assert not {"hip_play_deg", "hip_bend_nm", "walk_turn_gain", "walk_lean_gain", "walk_twist_moment", "walk_side_weight_mm", "walk_pitch_moment", "obs_tilt_filter_s", "walk_network_fade", "walk_leg_slow_s"} & set(cfg)
     assert cfg["actuator_profiles"] == "config/measured_actuator.yaml"
 
 
@@ -129,9 +132,12 @@ def test_the_bundle_turns_the_leg_slow_down_off(tmp_path):
     strip = lambda g: {k[5:]: v for k, v in g.items()}  # noqa: E731
     assert wc.WalkGait(**strip(new)).leg_slow_s == 0.0
     assert wc.WalkGait(**strip(old)).leg_slow_s == wc.LEG_SLOW_S
+    g = wc.WalkGait(**strip(new))
+    assert (g.turn_gain, g.lean_gain, g.lean_adjust) == tuple(wc.STEADY[k] for k in ("turn_gain", "lean_gain", "lean_adjust"))
+    assert not {"gait_turn_gain", "gait_lean_gain"} & set(old) and wc.WalkGait(**strip(old)).lean_gain == 0.0
 
 
-def test_the_deploy_code_is_this_env_frame_for_frame():
+def test_the_deploy_code_is_this_env_frame_for_frame(monkeypatch):
     """Same sensors in -> the same command out, with the network fading in as the robot fades it."""
     import numpy_policy
     from deploy_standing import ObsBuilder
@@ -143,8 +149,11 @@ def test_the_deploy_code_is_this_env_frame_for_frame():
                                    rng.normal(0, 0.03, (17, 32)).astype(np.float32), np.zeros(17, np.float32),
                                    np.zeros(231, np.float32), np.ones(231, np.float32), 50.0, 1e-8, prior_gain(CFG), prior_deadband(CFG), gait)
     env = _env(obs_noise=False, obs_encoder_quant=0.0, obs_jvel_clamp=1e3, obs_delay_ms=None, servo_zero_rand=1e-9,
+               walk_twist_moment=[0.3, 0.3], walk_pitch_moment=[0.2, 0.2], training_scenarios=None,
                residual_baseline_rand=0.0, walk_missed_step_terminate=False)
-    walked = 0
+    sent, lag = [], StandingEnv._apply_actuator_lag                   # what the servos get: the knee correction is not in prev_action
+    monkeypatch.setattr(StandingEnv, "_apply_actuator_lag", lambda self, cmd: (sent.append(np.array(cmd)), lag(self, cmd))[1])
+    walked, turned, bent = 0, 0.0, 0.0
     for seed in range(3):
         obs = _reset(env, seed)
         m = SimRealMap(str(ROOT / "config" / "joint_servo_map.yaml"))
@@ -158,10 +167,63 @@ def test_the_deploy_code_is_this_env_frame_for_frame():
             np.testing.assert_allclose(ctrl.obs, obs[:231], atol=1e-5)
             walked += env.gait_time_s > 0
             obs, _, term, _, _ = env.step(pol.predict(obs[:231]))
-            np.testing.assert_allclose(applied, env.prev_action, atol=1e-5)
+            np.testing.assert_allclose(ctrl.builder.last_action, env.prev_action, atol=1e-5)
+            np.testing.assert_allclose(applied, sent[-1], atol=1e-5)
+            turned, bent = max(turned, abs(env._turn_swing)), max(bent, abs(env._knee_extra))
             if term:
                 break
-    assert walked > 60
+    assert walked > 60 and turned > 0.002 and bent > 0.01
+
+
+def test_the_loose_model_is_the_true_one_plus_play_and_bend():
+    from scripts.model.make_loose_legs import loosen, widen_home
+    src = ROOT / "models" / "humanoid_real_cad_true_legs.xml"
+    made = widen_home(loosen(src.read_text(encoding="utf-8")), src)
+    assert made == (ROOT / "models" / "humanoid_real_cad_loose_legs.xml").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["true", "loose"])
+def test_joint_angles_are_measured_from_the_robots_zeros(name):
+    """The home keyframe has one number per coordinate: MuJoCo pads a short one silently and shifts every joint after the gap."""
+    from sim_real_map import SimRealMap
+    m = mujoco.MjModel.from_xml_path(str(ROOT / "models" / f"humanoid_real_cad_{name}_legs.xml"))
+    home = m.key_qpos[0][m.jnt_qposadr[m.actuator_trnid[:, 0]]]
+    np.testing.assert_allclose(home, SimRealMap(str(ROOT / "config" / "joint_servo_map.yaml")).default_joint_pos, atol=1e-6)
+
+
+def test_each_episode_draws_its_own_hips_twist_and_side_weight():
+    env = _env()
+    m, d = env.env.unwrapped.model, env.env.unwrapped.data
+    seen, com = [], {}
+    for seed in range(4):
+        obs = _reset(env, seed)
+        play = np.degrees(m.jnt_range[env._play_ids])
+        assert np.all((play[:, 1] >= 1.0) & (play[:, 1] <= 2.0)) and np.allclose(play[:, 0], -play[:, 1])
+        k = m.jnt_stiffness[env._bend_ids]
+        assert 8.0 <= k[0] <= 12.0 and k[0] == k[1]
+        np.testing.assert_allclose(obs[-6:], [*(play[:, 1] - 1.5), (k[0] - 10) / 2, 5 * env._twist, env._side_mm / 10, 5 * env._pitch_moment],
+                                   atol=1e-5)
+        seen.append((*play[:, 1], k[0], env._twist, env._side_mm))
+    assert all(len(set(c)) == 4 for c in zip(*seen))
+    for mm in (-10.0, 10.0):                                          # the draw moves the whole robot's weight by that much
+        env.side_mm_range = (mm, mm)
+        env._draw_body()
+        mujoco.mj_forward(m, d)
+        com[mm] = d.subtree_com[1][1]
+    assert com[10.0] - com[-10.0] == pytest.approx(0.020, abs=5e-4)
+
+
+def test_a_wrong_gyro_zero_does_not_steer_the_robot():
+    env = _env(obs_noise=False, training_scenarios=None, walk_stand_s=[0.5, 0.5], walk_twist_moment=[0, 0], walk_side_weight_mm=[0, 0])
+    swing = []
+    for bias in (0.0, 0.08):
+        _reset(env)
+        env.set_sensor_offsets(gyro=[0.0, 0.0, bias])
+        env.current_step, start = 0, env.feedback.turned_deg
+        for _ in range(40):
+            env.step(np.zeros(17, np.float32))
+        swing.append(env.feedback.turned_deg - start)
+    assert abs(swing[1] - swing[0]) < 1.0                             # 0.08 rad/s would be 2.3 deg by now
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows only")

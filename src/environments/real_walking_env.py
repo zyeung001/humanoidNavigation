@@ -367,9 +367,13 @@ class RealWalkingEnv(StandingEnv):
     def step(self, action):
         # As in standing, residual_baseline_rand moves the box, not the command: zero action
         # commands q_ref itself, and the box around it is shifted by this episode's offset.
-        q_ref, _, _ = self.reference(self.gait_time_s)
+        q_ref = self._steer(self.reference(self.gait_time_s)[0])
         self._res_base_ep = (q_ref + self._episode_offset).astype(np.float32)
         return super().step(q_ref + np.asarray(action, dtype=np.float32))
+
+    def _steer(self, q_ref):
+        """The motion with this step's own corrections in it (PeriodicWalkingEnv: the heading hold)."""
+        return q_ref
 
     @property
     def episode_baseline(self) -> np.ndarray:

@@ -396,7 +396,7 @@ def main():
                                    **({**wc.STEADY, "step_scale": args.step_size, "turn_trim": args.turn_trim} if args.steady else
                                       dict(net_scale=args.network, step_scale=args.step_size)))
         starter = None if args.motion_only or args.start_now else wc.LeanStart(
-            dt, window=wc.STEADY_READY_DEG if args.steady else wc.LEAN_READY_DEG)
+            dt, window=wc.STEADY_READY_DEG if walker.lean_gain > 0.0 else wc.LEAN_READY_DEG)
         print(f"WALKING: stand {args.stand_secs:g} s, walk {args.walk_secs:g} s, stand. {walk.period:g} s step cycle"
               + (f" at x{args.gait_speed:g}" if args.gait_speed != 1.0 else "") + ", right foot first. The feedback law stands, the network fades in with the steps." + ("  MOTION ONLY: no balance, the robot must HANG." if args.motion_only else ""))
 

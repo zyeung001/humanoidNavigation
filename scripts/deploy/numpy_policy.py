@@ -44,6 +44,8 @@ FEATURE_KEYS = {
     **{k: "walk_gait" for k in ("gait_t", "gait_q", "gait_period", "gait_baseline", "gait_clamp",
                                 "gait_tau", "gait_hz")},
     "gait_leg_slow_s": "leg_timing",      # s: slow-down of the leg commands this policy needs (absent: WalkGait's default)
+    # Heading hold and lean correction the network trained on top of (absent: none). All or none.
+    **{k: "walk_feedback" for k in ("gait_turn_gain", "gait_lean_gain", "gait_lean_adjust")},
 }
 SUPPORTED_FEATURES = frozenset(FEATURE_KEYS.values())
 

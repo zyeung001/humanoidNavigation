@@ -206,6 +206,8 @@ def walking_gait(config):
         raise SystemExit("this walking policy trained without clip_to_servo_limits: the robot would clip what sim did not")
     z = np.load(ROOT / cfg["walk_reference"])
     timing = {} if cfg.get("walk_leg_slow_s") is None else {"gait_leg_slow_s": np.array(float(cfg["walk_leg_slow_s"]))}
+    if cfg.get("walk_turn_gain") or cfg.get("walk_lean_gain"):
+        timing.update({f"gait_{k}": np.array(float(cfg.get(f"walk_{k}", 0.0))) for k in ("turn_gain", "lean_gain", "lean_adjust")})
     n = z["q"].shape[1]
     return dict(gait_t=z["t"], gait_q=z["q"].astype(np.float32), gait_period=np.array(float(z["period_s"])),
                 gait_baseline=np.asarray(cfg["residual_baseline"], np.float32),

@@ -32,7 +32,9 @@ import numpy as np
 from gymnasium.spaces import Box
 
 from .real_walking_env import GaitReference, RealWalkingEnv
+from .walk_feedback import WalkFeedback
 
+HIP_YAWS, KNEES = [1, 5], [3, 7]    # R, L in the action order
 FLOOR_M = 0.001                # a sole this high is still on the floor (contact softness, 0.2 mm at rest)
 PRIV_EXTRA = 8                 # COM velocity 3, sole heights 2, foot loads 2, friction 1
 
@@ -171,6 +173,27 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         pm = cfg.get("walk_pitch_moment")
         self.pitch_moment_range = None if pm is None else (float(pm[0]), float(pm[1]))
         self._pitch_moment = 0.0
+        # The robot's own corrections under the network (walk_feedback.py): hip yaws steer, knees work against a lean.
+        self.feedback = WalkFeedback(self._control_dt, self.ref.period, cfg.get("walk_turn_gain", 0.0),
+                                     cfg.get("walk_lean_gain", 0.0), cfg.get("walk_lean_adjust", 0.0))
+        self._turn_swing = self._knee_extra = 0.0
+        # Hip-roll servos with gear play and a bend behind them (models/humanoid_real_cad_loose_legs.xml), drawn per episode, a
+        # play for each leg and one stiffness for both. This is why the real feet do not lift (scripts/model/make_loose_legs.py).
+        self.hip_play_deg, self.hip_bend_nm = cfg.get("hip_play_deg"), cfg.get("hip_bend_nm")
+        self._hip_play, self._hip_bend = np.zeros(2), 0.0
+        if (self.hip_play_deg is None) != (self.hip_bend_nm is None):
+            raise ValueError("hip_play_deg and hip_bend_nm go together")
+        if self.hip_play_deg is not None:
+            mj = self.env.unwrapped.model
+            self._play_ids = np.array([mj.joint(f"loose_play_{f}").id for f in "RL"])      # KeyError: a model with rigid hips
+            self._bend_ids = np.array([mj.joint(f"loose_bend_{f}").id for f in "RL"])
+            self._bend_damping = float(mj.dof_damping[mj.jnt_dofadr[self._bend_ids[0]]] / mj.jnt_stiffness[self._bend_ids[0]])
+        # What made the robot turn (24 and 41 deg left, 12/29) is not known either: a twist on the pelvis while it steps (N m), and
+        # the weight off to one side (mm, the whole robot's COM; more wires on its left). Both ways, so it cannot learn one side.
+        self.twist_range, self.side_mm_range = cfg.get("walk_twist_moment"), cfg.get("walk_side_weight_mm")
+        self._twist = self._side_mm = 0.0
+        self._base_ipos = self.env.unwrapped.model.body_ipos[1].copy()
+        self._yaw_drift = 0.0
         # The robot stands on the feedback law alone and fades the network in with the steps (walk_control.py).
         self.network_fade = bool(cfg.get("walk_network_fade", False))
         self._foot_ids = np.sort(list(self.model_spec.foot_body_ids)[:2])
@@ -183,7 +206,8 @@ class PeriodicWalkingEnv(RealWalkingEnv):
             self._priv_waist = bool(self.waist_flex_rand_range)     # the waist's stiffness, when it varies
             self._priv_zero = self.servo_zero_rand > 0.0            # and how far off each servo's zero is
             self._priv_ready = True
-            extra = PRIV_EXTRA + int(self._priv_waist) + int(self.pitch_moment_range is not None) + (len(self._servo_zero) if self._priv_zero else 0)
+            extra = PRIV_EXTRA + int(self._priv_waist) + int(self.pitch_moment_range is not None) + 3 * int(self.hip_play_deg is not None) \
+                + int(bool(self.twist_range)) + int(bool(self.side_mm_range)) + (len(self._servo_zero) if self._priv_zero else 0)
             self.privileged_dim += extra
             self.walking_obs_dim += extra
             self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
@@ -218,6 +242,13 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         w = min(1.0, gait_time_s / self.ref.period)
         return ((1.0 - w) * self.residual_baseline + w * q).astype(np.float32), z, 1.0
 
+    def _steer(self, q_ref):
+        if not self._turn_swing:
+            return q_ref
+        q_ref = np.asarray(q_ref, dtype=np.float32).copy()
+        q_ref[HIP_YAWS] += np.array([self._turn_swing, -self._turn_swing], dtype=np.float32)
+        return q_ref
+
     def swing(self) -> np.ndarray:
         """(R, L) swing weights now, 0 while the opening stand lasts."""
         g = self.gait_time_s
@@ -250,7 +281,22 @@ class PeriodicWalkingEnv(RealWalkingEnv):
                                self.foot_loads(), [mu],
                                10.0 * self._servo_zero if getattr(self, "_priv_zero", False) else [],
                                [np.log(self._waist_flex_scale)] if getattr(self, "_priv_waist", False) else [],
-                               [5.0 * self._pitch_moment] if self._moment_known() else []]).astype(np.float32)
+                               self._walk_plant()]).astype(np.float32)
+
+    def _walk_plant(self) -> list:
+        """What this episode's hips and weight are like, for the critic (the pitching moment stays last)."""
+        if not getattr(self, "_priv_ready", False):
+            return []
+        out = []
+        if self.hip_play_deg is not None:
+            out += [*(np.degrees(self._hip_play) - 1.5), (self._hip_bend - 10.0) / 2.0]
+        if self.twist_range:
+            out.append(5.0 * self._twist)
+        if self.side_mm_range:
+            out.append(self._side_mm / 10.0)
+        if self._moment_known():
+            out.append(5.0 * self._pitch_moment)
+        return out
 
     def _moment_known(self) -> bool:
         return self.privileged_critic and getattr(self, "pitch_moment_range", None) is not None and self._priv_ready
@@ -259,15 +305,57 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         return float(np.clip(self.gait_time_s / self.ref.period, 0.0, 1.0))
 
     def step(self, action):
-        if self.pitch_moment_range is not None:        # every step: scenarios clear the forces on a body they pushed
+        if self.pitch_moment_range is not None or self.twist_range:     # every step: scenarios clear the forces on a body they pushed
             data = self.env.unwrapped.data
             yaw, torque = self._yaw(data.qpos[3:7]), self._pitch_moment * self._fade()
-            data.xfrc_applied[1, 3:6] = (-torque * np.sin(yaw), torque * np.cos(yaw), 0.0)
+            data.xfrc_applied[1, 3:6] = (-torque * np.sin(yaw), torque * np.cos(yaw), self._twist * self._fade())
+        g, (pg, gyro) = self.gait_time_s, np.split(self._prior_signals.astype(np.float64), 2)
+        self._turn_swing = self.feedback.turn(pg, gyro - self._gyro_false(), g, self.phase(g))
+        self._knee_extra = self.feedback.knee(pg, g)
         if self.network_fade:
             action = self._fade() * np.asarray(action, dtype=np.float32)
         return super().step(action)
 
+    def _gyro_false(self) -> np.ndarray:
+        """The part of the gyro reading that is a wrong zero, less the small drift the robot really keeps. The heading is the sum of the
+        gyro: with the 0.08 rad/s of the sensor-fault scenario the env would steer itself in circles, which the robot, whose zero is
+        checked before every walk (0.0005 rad/s left over 72 s), does not."""
+        bias = np.zeros(3)
+        if self.obs_noise and self._bias_angvel is not None:
+            bias = bias + self._bias_angvel
+        if self._sensor_gyro_bias is not None:
+            bias = bias + self._sensor_gyro_bias
+        return bias - np.array([0.0, 0.0, self._yaw_drift])
+
+    def _apply_actuator_lag(self, cmd):
+        """The knee correction goes on after the command (and is not in last_action), as WalkController does it."""
+        if self._knee_extra:
+            cmd = np.asarray(cmd, dtype=np.float32).copy()
+            cmd[KNEES] += self._knee_extra
+            cmd = np.clip(cmd, self._cmd_lo, self._cmd_hi).astype(np.float32)
+        return super()._apply_actuator_lag(cmd)
+
+    def _draw_body(self):
+        """This episode's hip play, bend, twist and side weight."""
+        m = self.env.unwrapped.model
+        if self.hip_play_deg is not None:
+            self._hip_play = np.radians(np.random.uniform(*self.hip_play_deg, size=2))
+            self._hip_bend = float(np.random.uniform(*self.hip_bend_nm))
+            m.jnt_range[self._play_ids] = np.stack([-self._hip_play, self._hip_play], axis=1)
+            m.jnt_stiffness[self._bend_ids] = self._hip_bend
+            m.dof_damping[m.jnt_dofadr[self._bend_ids]] = self._bend_damping * self._hip_bend
+        if self.twist_range:
+            self._twist = float(np.random.uniform(*self.twist_range))
+            self.env.unwrapped.data.xfrc_applied[1, 3:6] = 0.0
+        if self.side_mm_range:                      # + = to its left
+            self._side_mm = float(np.random.uniform(*self.side_mm_range))
+            m.body_ipos[1] = self._base_ipos + [0.0, self._side_mm / 1000.0 * float(m.body_subtreemass[1] / m.body_mass[1]), 0.0]
+        self._yaw_drift = float(np.random.normal(0.0, 0.002)) if self.obs_noise else 0.0
+
     def reset(self, seed: Optional[int] = None):
+        self._draw_body()
+        self.feedback.reset()
+        self._turn_swing = self._knee_extra = 0.0
         self._phase0 = float(np.random.randint(2)) * 0.5               # either foot steps first
         if self.pitch_moment_range is not None:
             self._pitch_moment = float(np.random.uniform(*self.pitch_moment_range))
