@@ -10,6 +10,11 @@
 # THE REWARD, discounted return on these hips (3-5 / the whole range): the 42.5M network 92 / 164, the step alone 33 / 39, standing 44 / 43.
 # So it has to start from the trained network: from scratch, standing still would win.
 #
+# SECOND RUN (13:12, --network 1.0, 5 s, log 20261230_161211): stayed within 7 deg of upright for the 5 s, rocked 13 deg (bend ~6 rather than 4),
+# and turned ~120 deg LEFT. In sim the body turns with the planted leg's hip yaw (r 0.9+), on the robot it hardly does (0.3, -0.1): the planted foot
+# spins on the floor. Slippery floor alone (0.12-0.3): 3-12 deg. A 0.3 N m twist alone on a 0.8 floor: 12. Both: 280+. A 0.6 twist on 0.8: 120-160.
+# So the twist goes to +-0.4 (was 0.2) and turning costs twice as much.
+#
 # Score against the checkpoint it starts from, on THESE hips. Go on past 10M only if it stays up more without losing lift.
 experiment:
   name: walk_soft_hips
@@ -26,4 +31,6 @@ overrides:
     hip_play_deg: [1.0, 2.5]
     hip_bend_nm: [3.0, 9.0]
     walk_pitch_moment: [-0.35, 0.35]
+    walk_twist_moment: [-0.4, 0.4]
+    walk_periodic: {heading: 4.0}  # was 2
     walk_turn_gain: 1.0  # halves the turn that is left under a steady twist
