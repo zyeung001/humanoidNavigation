@@ -177,7 +177,7 @@ def test_smaller_steps_and_less_network_are_exactly_that(bundle):
         run(step_scale=1.5)
 
 
-def test_steady_stepping_bends_the_knees_against_a_forward_lean_only(bundle):
+def test_steady_stepping_bends_the_knees_against_a_lean_either_way_and_keeps_at_it(bundle):
     m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
     names = [j.dof for j in m.joints]
     knees, waist = [names.index(k) for k in ("R_knee", "L_knee")], names.index("waist_pitch")
@@ -185,14 +185,23 @@ def test_steady_stepping_bends_the_knees_against_a_forward_lean_only(bundle):
 
     def run(lean, **kw):
         ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), **{**wc.STEADY, **kw})
-        s = _leaning(lean), np.zeros(3, np.float32), np.zeros(17, np.float32)
-        return np.degrees([ctrl.step(*s, g)[1] for g in times])
-    extra = run(4.0) - run(4.0, lean_gain=0.0)
-    np.testing.assert_allclose(extra[80:120][:, knees], 4.0, atol=0.1)      # 1 deg per deg of forward lean
-    assert np.abs(extra[:40]).max() < 1e-4 and np.abs(extra[-20:]).max() < 1e-4 and np.abs(np.diff(extra, axis=0)).max() < 0.6
-    assert np.abs(np.delete(extra, knees, 1)).max() < 1e-4
-    np.testing.assert_allclose(run(-4.0), run(-4.0, lean_gain=0.0), atol=1e-4)
-    assert (run(30.0) - run(30.0, lean_gain=0.0)).max() <= wc.LEAN_KNEE_MAX_DEG + 1e-3
+        w = np.zeros(3, np.float32), np.zeros(17, np.float32)
+        lean = np.broadcast_to(lean, len(times))
+        return np.degrees([ctrl.step(_leaning(float(x)), *w, g)[1] for x, g in zip(lean, times)])
+
+    def extra(lean, **kw):
+        return run(lean, **kw) - run(lean, lean_gain=0.0)
+    for lean in (4.0, -4.0):
+        e = extra(lean)
+        assert np.abs(e[:40]).max() < 1e-4 and np.abs(np.delete(e, knees, 1)).max() < 1e-4          # only while stepping, only knees
+        np.testing.assert_allclose(e[119, knees], lean + 0.5 * lean * 2.0, atol=0.25)                # 1 per deg, and 0.5 a second
+        assert np.all(np.abs(e[-1, knees]) > np.abs(e[119, knees])) and np.abs(np.diff(e, axis=0)).max() < 0.6   # goes on after the steps
+    back = extra(np.r_[np.full(120, -4.0), np.zeros(60)])
+    np.testing.assert_allclose(back[-20:, knees], -4.0, atol=0.4)          # upright again: the 2 s x 0.5 x 4 deg it found stay
+    assert extra(30.0).max() <= wc.LEAN_KNEE_MAX_DEG + wc.LEAN_ADJUST_MAX_DEG + 1e-3
+    assert extra(-20.0).min() >= -wc.LEAN_BACK_MAX_DEG - wc.LEAN_ADJUST_MAX_DEG - 1e-3
+    once = extra(-4.0, lean_adjust=0.0)
+    assert np.abs(once).max() < 1e-4                                                                # the older one-way version
     assert np.ptp(run(0.0)[40:, waist]) < 0.05 < 3.0 < np.ptp(run(0.0, hold_waist_pitch=False)[40:, waist])
 
 
