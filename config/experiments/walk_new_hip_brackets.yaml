@@ -1,0 +1,24 @@
+# walk_soft_hips continued, for hips that may be stiff again, and with the forward pull of a floor that grips.
+#
+# WHY (12/30/2026). The hip bend of ~4 N m/rad walk_soft_hips was built around was read off a robot whose hip bracket (XZprint) snapped the
+# same day, so part of it may have been the bracket. Two new ones are being printed. In the robot's own code, 15 sim robots each, walk
+# 3.75 s then stand, the 42.5M / 45M networks fall in 60 / 73% on hips of 3.5-6 and in 0 / 0% on 8-12. So the range covers both.
+# On grippy floors (mat, carpet, concrete) the robot pitched forward in 6 of 7 runs, 7-14 deg by the fourth cycle; sim needs a
+# pull of ~+0.5 N m to look like that (+0.35 was the most it had practised), and at 0.45-0.55 the same networks fall in 93 / 87%.
+#
+# After the new brackets are on, one short run of the 42.5M bundle says which end the robot is at: sideways rocking of the hips
+# ~18 deg = stiff (8-12), ~5-12 = still soft. Narrow the range to that then.
+experiment:
+  name: walk_new_hip_brackets
+  base: config/experiments/walk_soft_hips.yaml
+  description: walk_soft_hips continued on hip rolls that bend 3-12 N m/rad and with a forward pull of up to 0.5 N m.
+  hypothesis: Practised on both stiff and soft hips and on the pull of a gripping floor, the walk holds whichever way the new brackets turn out.
+  tags: [walking, real-robot, flex, periodic-gait, cad-true-body, normal-feet, true-legs, loose-hips, fine-tune]
+  resume:
+    model: runs/walk_soft_hips-1230-1351/checkpoints/45000000/model.zip
+    vecnorm: runs/walk_soft_hips-1230-1351/checkpoints/45000000/vecnorm.pkl
+    timesteps: 65000000
+overrides:
+  standing:
+    hip_bend_nm: [3.0, 12.0]
+    walk_pitch_moment: [-0.35, 0.5]
