@@ -335,7 +335,7 @@ def test_an_upright_robot_is_not_walked(bundle, tmp_path, monkeypatch, robot):  
     log = tmp_path / "w.csv"
     _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, start_now=False))
     console = frame_log.sidecar_path(log, "console.txt").read_text()
-    assert "[walk] waiting: leaning" in console and "WALKING\n" not in console.split("first step in")[1]
+    assert "[walk] waiting: hips leaning" in console and "WALKING\n" not in console.split("first step in")[1]
     meta = json.loads(log.with_suffix(".meta.json").read_text())
     assert meta["walk"]["lean_ready_deg"] == list(wc.LEAN_READY_DEG) and meta["walk"]["knee_trim_deg"] is None
 
@@ -348,7 +348,7 @@ def test_a_waiting_robot_starts_by_itself_and_the_log_has_the_real_start(bundle,
     log = tmp_path / "w.csv"
     _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, log, "--steady", start_now=False))
     console = frame_log.sidecar_path(log, "console.txt").read_text()
-    assert console.index("first step in") < console.index("[walk] WALKING") < console.index("started leaning")
+    assert console.index("first step in") < console.index("[walk] WALKING") < console.index("started with the hips leaning")
     walk = json.loads(log.with_suffix(".meta.json").read_text())["walk"]
     assert isinstance(walk["knee_trim_deg"], float)
     assert {k: walk[k] for k in wc.STEADY} == wc.STEADY
@@ -398,3 +398,26 @@ def test_a_bundle_says_how_much_its_legs_are_slowed(bundle, tmp_path):
     _export().save_bundle(fast, dict(d, gait_leg_slow_s=np.array(0.0)))
     slow = [wc.WalkController(m, p, ObsBuilder(m, 0.025), _gait(p)).leg_slow_s for p in map(numpy_policy.NumpyPolicy.load, (bundle, fast))]
     assert slow == [wc.LEG_SLOW_S, 0.0]
+
+
+def _fake_imu(monkeypatch, rate, turning=0.0):
+    """A real hardware.IMU whose gyro reads its own zero + `rate` (rad/s, y) and whose accelerometer turns at `turning`."""
+    imu, n = hardware.IMU(), [0]
+    monkeypatch.setattr(hardware.time, "sleep", lambda s: None)
+
+    def pg():
+        n[0] += 1
+        a = turning * n[0]
+        return np.array([np.sin(a), 0.0, -np.cos(a)], np.float32)
+    imu._read_gyro_rads = lambda: np.asarray(hardware.IMU.GYRO_ZERO, np.float32) + np.array([0, rate, 0], np.float32)
+    imu.projected_gravity = pg
+    return imu
+
+
+def test_a_gyro_zero_taken_while_the_robot_moved_is_not_used(monkeypatch, capsys):
+    zero = np.array(hardware.IMU.GYRO_ZERO)
+    np.testing.assert_allclose(_fake_imu(monkeypatch, 0.002).calibrate_gyro_bias(1.5), zero + [0, 0.002, 0], atol=1e-5)
+    assert "moving" not in capsys.readouterr().out                             # still: what it measured
+    for rate, turning in ((0.0233, 0.0), (0.2, 0.01)):                         # 12/29 18:28 passed the tilt check; one that did not
+        np.testing.assert_allclose(_fake_imu(monkeypatch, rate, turning).calibrate_gyro_bias(1.5), zero, atol=1e-6)
+        assert "was moving" in capsys.readouterr().out

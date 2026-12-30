@@ -171,9 +171,10 @@ class LeanStart:
         return self.trim
 
     def waiting_for(self) -> str:
-        """For the person holding the robot."""
+        """For the person holding the robot. HIPS: the IMU is on the pelvis, and the standing pose holds the upper body 7 deg
+        further back, so hips 3 deg forward look like a robot leaning 4 deg back (12/29)."""
         way = "forward" if self.lean > 0 else "back"
-        txt = f"leaning {abs(self.lean):.1f} deg {way}, knees {self.trim:+.1f} deg"
+        txt = f"hips leaning {abs(self.lean):.1f} deg {way}, knees {self.trim:+.1f} deg"
         if self.window[0] <= self.lean <= self.window[1]:
             return txt + ": good, now it must stay still for a second"
         if self.trim >= self.trim_deg[1] and self.lean > self.window[1]:

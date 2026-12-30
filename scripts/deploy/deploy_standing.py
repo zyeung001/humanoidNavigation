@@ -921,7 +921,7 @@ def main():
                         print("[walk] WALKING" if now_state == "walk" else
                               "[walk] standing again: take hold of the robot, then Ctrl-C", flush=True)
                         if now_state == "walk" and starter is not None:
-                            print(f"[walk] started leaning {starter.lean:+.1f} deg (- = back), knees "
+                            print(f"[walk] started with the hips leaning {starter.lean:+.1f} deg (- = back), knees "
                                   f"{starter.trim:+.1f} deg", flush=True)
                             if logger is not None:
                                 # In memory only: the file is written when the log closes, never in the loop.

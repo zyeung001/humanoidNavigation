@@ -40,6 +40,7 @@ def main():
         print(f"axis_remap from {calib}:\n{axis_remap}")
     imu = IMU(axis_remap=axis_remap).connect()
     print("\nTilt the robot by hand and watch the signs. Ctrl-C to stop.")
+    print("HIPS = the lean of the pelvis, where the IMU sits. In the standing pose the upper body is 7 deg further back.")
     print("upright -> pg~[0,0,-1]; lean FORWARD -> pg[0] should go POSITIVE.\n")
     try:
         while True:
@@ -47,7 +48,8 @@ def main():
             av = imu.angular_velocity()
             lean = "FWD " if pg[0] > 0.15 else ("BACK" if pg[0] < -0.15 else "    ")
             side = "RIGHT" if pg[1] > 0.15 else ("LEFT " if pg[1] < -0.15 else "     ")
-            print(f"\rpg=[{pg[0]:+.2f},{pg[1]:+.2f},{pg[2]:+.2f}]  "
+            deg = np.degrees(np.arctan2(pg[0], -pg[2]))
+            print(f"\rHIPS {deg:+5.1f} deg (+ = forward)   pg=[{pg[0]:+.2f},{pg[1]:+.2f},{pg[2]:+.2f}]  "
                   f"|av|={np.linalg.norm(av):.2f}   lean={lean} side={side}   ", end="", flush=True)
             time.sleep(0.05)
     except KeyboardInterrupt:
