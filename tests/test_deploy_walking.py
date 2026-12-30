@@ -425,3 +425,33 @@ def test_a_gyro_zero_taken_while_the_robot_moved_is_not_used(monkeypatch, capsys
     for rate, turning in ((0.0233, 0.0), (0.2, 0.01)):                         # 12/29 18:28 passed the tilt check; one that did not
         np.testing.assert_allclose(_fake_imu(monkeypatch, rate, turning).calibrate_gyro_bias(1.5), zero, atol=1e-6)
         assert "was moving" in capsys.readouterr().out
+
+
+def test_steady_stepping_steers_back_to_the_heading_it_started_with(bundle):
+    m, pol = SimRealMap(CAD_MAP), numpy_policy.NumpyPolicy.load(bundle)
+    yaws = [[j.dof for j in m.joints].index(k) for k in ("R_hip_yaw", "L_hip_yaw")]
+    times = [-1.0] * 20 + [k * 0.025 for k in range(104)]                      # 4 cycles
+
+    def run(rate_deg_s, **kw):
+        ctrl = wc.WalkController(m, pol, ObsBuilder(m, 0.025), _gait(pol), **{**wc.STEADY, **kw})
+        w = np.array([0, 0, np.radians(rate_deg_s)], np.float32)
+        q = np.degrees([ctrl.step(_leaning(0.0), w, np.zeros(17, np.float32), g)[1] for g in times])
+        return ctrl, q - run.base if hasattr(run, "base") else q
+    run.base = run(0.0, turn_gain=0.0)[1]
+    ctrl, left = run(8.0)
+    assert ctrl.turned_deg == pytest.approx(8.0 * 2.6, abs=0.3)                # + = left; nothing counted while standing
+    s = np.sin(2 * np.pi * np.array([ctrl.gait.phase(g) for g in times]))
+    late = slice(-26, None)
+    assert np.dot(left[late, yaws[0]], s[late]) > 1.0 > -1.0 > np.dot(left[late, yaws[1]], s[late])      # R with sin, L against = right turn
+    np.testing.assert_allclose(left[:, yaws[0]], -left[:, yaws[1]], atol=1e-3)
+    assert np.abs(np.delete(left, yaws, 1)).max() < 1e-3 and np.abs(left[:20]).max() < 1e-6              # only the hip yaws, only stepping
+    np.testing.assert_allclose(run(-8.0)[1], -left, atol=1e-2)
+    assert np.abs(run(200.0)[1]).max() <= wc.TURN_MAX_DEG + 1e-3
+    trim = run(0.0, turn_trim=2.0)[1]
+    assert np.dot(trim[late, yaws[0]], s[late]) > 1.0 and np.abs(trim).max() <= 2.0 + 1e-3               # + = right, with no turn measured
+
+
+def test_a_turn_trim_out_of_range_is_refused(bundle, tmp_path, monkeypatch, robot, capsys):  # noqa: F811
+    _limits(monkeypatch)
+    _run(monkeypatch, "deploy_standing", _args(bundle, tmp_path, tmp_path / "w.csv", "--steady", "--turn-trim", "20"))
+    assert "--turn-trim goes from" in capsys.readouterr().out

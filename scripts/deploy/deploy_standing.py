@@ -299,6 +299,8 @@ def main():
     w.add_argument("--network", type=float, default=1.0, metavar="0..1",
                    help="how much of the trained network to use while walking; 0 = the stepping motion + the balance law")
     w.add_argument("--step-size", type=float, default=None, metavar="0..1", help="size of the stepping motion")
+    w.add_argument("--turn-trim", type=float, default=0.0, metavar="DEG",
+                   help="with --steady: steer a robot that always turns the same way; + = more to the right, 1 is about 9 deg in 3 s in sim")
     w.add_argument("--gait-speed", type=float, default=1.0, help="with --motion-only: 0.25 = four times slower")
     p.add_argument("--dry-run", action="store_true", help="no hardware: load, predict once with zero sensors, print")
     args = p.parse_args()
@@ -352,6 +354,9 @@ def main():
             if not (0.0 <= args.network <= 1.0 and 0.0 <= args.step_size <= 1.0):
                 print("--network and --step-size go from 0 to 1 -- aborting.")
                 return
+            if args.turn_trim and not (args.steady and abs(args.turn_trim) <= 6.0):
+                print("--turn-trim goes from -6 to 6 and needs --steady -- aborting.")
+                return
             if args.steady and (args.motion_only or args.network != 1.0):
                 print("--steady turns the network off itself: use it without --network and --motion-only -- aborting.")
                 return
@@ -388,7 +393,7 @@ def main():
     if walk is not None:
         tilt = wc.TiltFilter()
         walker = wc.WalkController(m, npol, builder, walk, motion_only=args.motion_only,
-                                   **({**wc.STEADY, "step_scale": args.step_size} if args.steady else
+                                   **({**wc.STEADY, "step_scale": args.step_size, "turn_trim": args.turn_trim} if args.steady else
                                       dict(net_scale=args.network, step_scale=args.step_size)))
         starter = None if args.motion_only or args.start_now else wc.LeanStart(
             dt, window=wc.STEADY_READY_DEG if args.steady else wc.LEAN_READY_DEG)
@@ -573,6 +578,7 @@ def main():
                 "motion_only": args.motion_only, "gait_speed": args.gait_speed, "tilt_filter_tau_s": tilt.tau_s, "leg_slow_s": walker.leg_slow_s,
                 "net_scale": walker.net_scale, "step_scale": walker.step_scale,
                 "lean_gain": walker.lean_gain, "lean_adjust": walker.lean_adjust, "lean_after": walker.lean_after,
+                "turn_gain": walker.turn_gain, "turn_trim": walker.turn_trim,
                 "hold_waist_pitch": walker.hold_waist_pitch,
                 "lean_ready_deg": None if starter is None else list(starter.window),
                 "knee_trim_deg": None,          # filled in at the first step
