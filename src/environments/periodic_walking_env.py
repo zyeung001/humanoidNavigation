@@ -165,8 +165,16 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         self.missed_swings = int(cfg.get("walk_missed_swings", 6))
         self.swing_log = SwingLog(cfg.get("walk_lift_m", 0.005))
         self._phase0 = 0.0
+        # A forward pitching moment on the pelvis while it steps, N m, drawn per episode and faded in with the steps.
+        # WHY (12/29): the real robot pitches forward in every walk, sim did not; 0.2-0.3 N m makes sim fall as it does.
+        # What causes it on the robot is unknown: this is a stand-in, not a measurement.
+        pm = cfg.get("walk_pitch_moment")
+        self.pitch_moment_range = None if pm is None else (float(pm[0]), float(pm[1]))
+        self._pitch_moment = 0.0
+        # The robot stands on the feedback law alone and fades the network in with the steps (walk_control.py).
+        self.network_fade = bool(cfg.get("walk_network_fade", False))
         self._foot_ids = np.sort(list(self.model_spec.foot_body_ids)[:2])
-        self._priv_waist = self._priv_zero = False
+        self._priv_waist = self._priv_zero = self._priv_ready = False
         self._gait_lag_s = 0.0                      # nothing to trail: the clock is the gait
         m = self.env.unwrapped.model
         self._weight_n = float(m.body_subtreemass[1] * abs(m.opt.gravity[2]))
@@ -174,7 +182,8 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         if self.privileged_critic:                  # what this reward reads and the actor cannot
             self._priv_waist = bool(self.waist_flex_rand_range)     # the waist's stiffness, when it varies
             self._priv_zero = self.servo_zero_rand > 0.0            # and how far off each servo's zero is
-            extra = PRIV_EXTRA + int(self._priv_waist) + (len(self._servo_zero) if self._priv_zero else 0)
+            self._priv_ready = True
+            extra = PRIV_EXTRA + int(self._priv_waist) + int(self.pitch_moment_range is not None) + (len(self._servo_zero) if self._priv_zero else 0)
             self.privileged_dim += extra
             self.walking_obs_dim += extra
             self.observation_space = Box(low=-np.inf, high=np.inf, shape=(self.walking_obs_dim,),
@@ -240,10 +249,29 @@ class PeriodicWalkingEnv(RealWalkingEnv):
         return np.concatenate([super()._privileged_state(), 5.0 * com_vel, 50.0 * self.sole_heights(),
                                self.foot_loads(), [mu],
                                10.0 * self._servo_zero if getattr(self, "_priv_zero", False) else [],
-                               [np.log(self._waist_flex_scale)] if getattr(self, "_priv_waist", False) else []]).astype(np.float32)
+                               [np.log(self._waist_flex_scale)] if getattr(self, "_priv_waist", False) else [],
+                               [5.0 * self._pitch_moment] if self._moment_known() else []]).astype(np.float32)
+
+    def _moment_known(self) -> bool:
+        return self.privileged_critic and getattr(self, "pitch_moment_range", None) is not None and self._priv_ready
+
+    def _fade(self) -> float:
+        return float(np.clip(self.gait_time_s / self.ref.period, 0.0, 1.0))
+
+    def step(self, action):
+        if self.pitch_moment_range is not None:        # every step: scenarios clear the forces on a body they pushed
+            data = self.env.unwrapped.data
+            yaw, torque = self._yaw(data.qpos[3:7]), self._pitch_moment * self._fade()
+            data.xfrc_applied[1, 3:6] = (-torque * np.sin(yaw), torque * np.cos(yaw), 0.0)
+        if self.network_fade:
+            action = self._fade() * np.asarray(action, dtype=np.float32)
+        return super().step(action)
 
     def reset(self, seed: Optional[int] = None):
         self._phase0 = float(np.random.randint(2)) * 0.5               # either foot steps first
+        if self.pitch_moment_range is not None:
+            self._pitch_moment = float(np.random.uniform(*self.pitch_moment_range))
+            self.env.unwrapped.data.xfrc_applied[1, 3:6] = 0.0
         self._com_vel = np.zeros(3)
         out = super().reset(seed=seed)
         self._com = self._com_mean = None

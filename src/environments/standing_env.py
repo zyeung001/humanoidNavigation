@@ -11,6 +11,7 @@ from typing import Optional
 from gymnasium.spaces import Box
 
 from . import feedback_prior
+from .imu_tilt import TiltEstimate, specific_force
 from .model_spec import introspect_model, is_custom_xml
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,10 @@ class StandingEnv(gym.Wrapper):
         self._imu_tilt = None
         self._obs_delay_steps = 0.0
         self._sensor_frames = deque(maxlen=8)
+        # Tilt as the walking robot gets it: an accelerometer (which every landing jolts) and the gyro through a
+        # filter of this time constant (s), instead of the true tilt. None = the true tilt plus noise.
+        tf = self.cfg.get('obs_tilt_filter_s', None)
+        self._tilt_estimate = None if tf is None else TiltEstimate(tf)
         self.obs_projgrav_alpha = self.cfg.get('obs_projgrav_alpha', [0.2, 0.5])
         self.obs_jvel_alpha = self.cfg.get('obs_jvel_alpha', [0.2, 0.5])
         self.obs_jvel_finite_diff = bool(self.cfg.get('obs_jvel_finite_diff', True))
@@ -640,6 +645,8 @@ class StandingEnv(gym.Wrapper):
             lo, hi = self.obs_delay_ms
             self._obs_delay_steps = float(np.random.uniform(lo, hi)) / 1000.0 / self._control_dt
         self._sensor_frames.clear()
+        if self._tilt_estimate is not None:
+            self._tilt_estimate.g = None
 
         # Observation filter: sample this episode's EMA strengths + reset the filter states, so
         # each episode trains a different obs latency within the bracket (matches deploy ObsBuilder).
@@ -1247,6 +1254,8 @@ class StandingEnv(gym.Wrapper):
         data = self.env.unwrapped.data
         # base orientation -> projected gravity (IMU fused orientation on hardware)
         proj_grav = self._projected_gravity(np.asarray(data.qpos[3:7]))
+        if self._tilt_estimate is not None and self.current_step:       # (no acceleration to read before the first step)
+            proj_grav = -specific_force(self.env.unwrapped.model, data).astype(np.float32)
         # base angular velocity, free-joint local frame (matches IMU gyro)
         base_ang_vel = np.asarray(data.qvel[3:6], dtype=np.float32)
         # joint angles relative to home pose (encoder-minus-home on hardware)
@@ -1282,6 +1291,8 @@ class StandingEnv(gym.Wrapper):
             base_ang_vel = base_ang_vel + self._sensor_gyro_bias
         if self._sensor_jpos_bias is not None:
             jpos = jpos + self._sensor_jpos_bias
+        if self._tilt_estimate is not None:
+            proj_grav = self._tilt_estimate.update(-proj_grav, base_ang_vel, self._control_dt)
 
         # Observation filter (applied AFTER noise so the order is "noisy sensor -> filter", exactly
         # like hardware): quantize jpos to encoder resolution, derive jvel as a clamped finite-diff

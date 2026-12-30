@@ -1,0 +1,54 @@
+# walk_normal_feet again, from scratch, on a simulated robot that falls the way the real one does.
+#
+# WHY (12/29/2026). walk_normal_feet walks in sim and falls on the robot: every walk with the network on pitched forward from
+# ~0.6 s. Two differences were found.
+#   1. The simulated legs were too slow: they counted the servo lag twice. At the 0.65 s step cycle (hanging robot, 12/28):
+#                         follows the command by     late by
+#        robot                 x0.74-1.02            87-119 ms
+#        old simulated legs    x0.37                 245 ms
+#        these                 x0.87                 90 ms (before the small random lag of walk_actuator.yaml)
+#      The waist roll was late too (213 ms against 75-87) and is corrected the same way.
+#   2. Something pitches the real robot forward while it steps. Its cause is NOT known. A constant 0.2-0.3 N m on the pelvis makes
+#      sim creep and fall about as the robot does, so every episode draws one from -0.1 to 0.4. A stand-in, not a measurement.
+# Also as on the robot now: tilt from accelerometer + gyro, 5-30 ms old sensors, encoder steps, the network fading in with the steps.
+#
+# THE MOTION HAD TO CHANGE. normal_step_v1 was found on the slow legs; on these it falls 8 of 8, and slowed down it stays up but
+# the feet do not lift. normal_step_v2 = v1 with its size, timing, waist and a ~2.6 deg knee offset (leans it back) searched
+# again. Alone, 8 robots x 10 s, forward moment 0 / 0.2 / 0.35 N m: up 5 / 5 / 0, feet lift 49 / 39 / 17% of swings, torso swing
+# 18-20 deg. Staying up against the moment is what the network has to learn.
+#
+# THE REWARD WAS CHECKED FIRST (discounted return, 16 random episodes). With walk_normal_feet's weights standing still beat
+# stepping (47 against 43): a shuffle waiting to happen. Clearance 6 -> 10 and 5 missed swings instead of 7: the motion 57, with
+# starting noise 58, standing still 45, half the motion 45.
+#
+# Do NOT start from walk_normal_feet's weights: they learned to over-command slow legs.
+#
+experiment:
+  name: walk_true_legs
+  base: config/experiments/walk_normal_feet.yaml
+  description: walk_normal_feet from scratch on legs and waist that move as the robot's do, with the robot's tilt sensing and delay and a forward moment while stepping.
+  hypothesis: The last policy over-commanded slow simulated legs and never felt the pull that tips the real robot forward; trained with both corrected, it can walk 3 s on the robot unaided.
+  tags: [walking, real-robot, flex, periodic-gait, scratch, cad-true-body, normal-feet, true-legs]
+overrides:
+  standing:
+    xml_file: models/humanoid_real_cad_true_legs.xml  # joint damping 3 -> 1
+    actuator_profiles: config/walk_actuator.yaml  # the lag is in the joints now; never with measured_actuator.yaml
+    actuator_profile_jitter: 0.5
+    walk_leg_slow_s: 0.0  # written into the bundle: the Pi must not slow these legs
+    walk_reference: config/gaits/normal_step_v2.npz
+    joint_map: config/joint_servo_map.yaml  # the robot's own limits, arms included
+    walk_pitch_moment: [-0.2, 0.35]  # N m, + tips it forward; a stand-in, see above
+    walk_network_fade: true  # as on the robot: the feedback law stands, the network fades in
+    walk_stand_s: [0.5, 2.0]
+    obs_tilt_filter_s: 1.0  # accelerometer + gyro, walk_control.TiltFilter
+    obs_delay_ms: [5.0, 30.0]  # the Pi's loop: 11-16 measured
+    obs_filter: true
+    obs_projgrav_alpha: [1.0, 1.0]
+    obs_jvel_alpha: [1.0, 1.0]
+    obs_jvel_clamp: 4.0
+    obs_encoder_quant: 0.00511  # one servo unit, rad
+    bias_angvel: 0.015
+    walk_missed_swings: 5  # 3.3 s
+    walk_periodic: {alive: 1.0, clearance: 10.0, clearance_m: 0.01, sway: 0.1, waist_rate: 0.1, saturation: 3.0, slip: 9.0,
+                    torso_lean: 15.0, torso_lean_free_deg: 10.0, torso_lean_rate: 0.15, landing: 1.0, landing_free: 1.5}
+    policy_kwargs: {log_std_init: -3.2}

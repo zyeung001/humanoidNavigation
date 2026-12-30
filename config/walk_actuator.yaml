@@ -1,0 +1,23 @@
+# Servo lag for models/humanoid_real_cad_true_legs.xml: what is left once the joint itself lags (12/29/2026).
+#
+# Legs and waist: the measured lag (measured_actuator.yaml, about 55 ms dead + 40 ms) is now in the joints' damping, so only a small
+# rest is added here, mostly to be randomised (actuator_profile_jitter, slow_plant). Never use this file with the older models, or
+# measured_actuator.yaml with this one: that counts the lag twice. Arms: as measured.
+joints:
+  L_hip_pitch: {delay_ms: 10.0, tau_ms: 10.0}
+  L_hip_roll: {delay_ms: 10.0, tau_ms: 10.0}
+  L_hip_yaw: {delay_ms: 10.0, tau_ms: 10.0}
+  L_knee: {delay_ms: 10.0, tau_ms: 10.0}
+  R_hip_pitch: {delay_ms: 10.0, tau_ms: 10.0}
+  R_hip_roll: {delay_ms: 10.0, tau_ms: 10.0}
+  R_hip_yaw: {delay_ms: 10.0, tau_ms: 10.0}
+  R_knee: {delay_ms: 10.0, tau_ms: 10.0}
+  waist_pitch: {delay_ms: 10.0, tau_ms: 10.0}
+  waist_roll: {delay_ms: 10.0, tau_ms: 10.0}
+  waist_yaw: {delay_ms: 10.0, tau_ms: 10.0}
+  L_elbow: {delay_ms: 46.2, tau_ms: 16.9}
+  L_shoulder_pitch: {delay_ms: 48.0, tau_ms: 40.5}
+  L_shoulder_roll: {delay_ms: 41.2, tau_ms: 23.6}
+  R_elbow: {delay_ms: 41.2, tau_ms: 20.2}
+  R_shoulder_pitch: {delay_ms: 45.9, tau_ms: 40.5}
+  R_shoulder_roll: {delay_ms: 44.7, tau_ms: 20.2}

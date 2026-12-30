@@ -43,6 +43,7 @@ FEATURE_KEYS = {
     # The step clock and the motion a walking policy corrects (walk_control.py), all or none.
     **{k: "walk_gait" for k in ("gait_t", "gait_q", "gait_period", "gait_baseline", "gait_clamp",
                                 "gait_tau", "gait_hz")},
+    "gait_leg_slow_s": "leg_timing",      # s: slow-down of the leg commands this policy needs (absent: WalkGait's default)
 }
 SUPPORTED_FEATURES = frozenset(FEATURE_KEYS.values())
 
@@ -151,7 +152,7 @@ class NumpyPolicy:
             float(d["clip_obs"]), float(d["epsilon"]),
             d["prior_gain"].astype(np.float32) if "prior_gain" in d.files else None,
             d["prior_deadband"].astype(np.float32) if "prior_deadband" in d.files else None,
-            {k: d[k] for k in FEATURE_KEYS if k.startswith("gait_")} if "gait_t" in d.files else None,
+            {k: d[k] for k in FEATURE_KEYS if k.startswith("gait_") and k in d.files} if "gait_t" in d.files else None,
         )
         pol.requires = list(info["requires"])
         return pol

@@ -16,8 +16,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import mujoco
 import numpy as np
+
+from src.environments.imu_tilt import specific_force
 
 ROOT = Path(__file__).resolve().parents[2]
 ACCEL_RANGE_G, ACCEL_NOISE_G = 2.0, 0.01
@@ -36,14 +37,6 @@ def deploy_modules():
     import sim_real_map  # noqa: PLC0415
     import walk_control  # noqa: PLC0415
     return deploy_standing, numpy_policy, sim_real_map, walk_control
-
-
-def specific_force(model, data) -> np.ndarray:
-    """What an accelerometer at the pelvis' centre of mass reads, in g, in the base frame (+1 up at rest)."""
-    base = int(model.jnt_bodyid[0])
-    r = np.zeros(6)
-    mujoco.mj_objectAcceleration(model, data, mujoco.mjtObj.mjOBJ_BODY, base, r, 0)
-    return data.xmat[base].reshape(3, 3).T @ r[3:] / abs(float(model.opt.gravity[2]))
 
 
 class RobotLoop:
@@ -67,6 +60,7 @@ class RobotLoop:
         self.env, self._features = env, env._proprioceptive_features
         env._proprioceptive_features = self._sense
         env._process_action = self._command
+        env.obs_delay_ms = None                     # the lateness is added here (late_ms), not twice
 
     def _sense(self):
         """The env's own features (its obs is unused), keeping what the robot's sensors would read."""

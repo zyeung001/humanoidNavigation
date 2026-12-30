@@ -276,6 +276,16 @@ class SaveVecNormCallback(BaseCallback):
         return True
 
 
+def keep_awake() -> bool:
+    """Ask Windows not to sleep until this process ends; a sleeping laptop froze a run for 7.5 h. Changes no setting.
+    It cannot stop a closed lid, and on battery Windows may sleep anyway."""
+    if sys.platform != "win32":
+        return False
+    import ctypes  # noqa: PLC0415
+    es_continuous, es_system_required = 0x80000000, 0x00000001
+    return bool(ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(es_continuous | es_system_required)))
+
+
 def main():
     import platform
     import stable_baselines3
@@ -640,6 +650,9 @@ def main():
         print("\nDry run complete: config, envs, model, logging and the robustness eval all "
               f"work. Nothing was trained. ({run.root})")
         return
+
+    if keep_awake():
+        print("  Keeping the computer awake while this trains: leave it plugged in with the lid open.")
 
     def save_where_it_got_to(folder: str, why: str) -> None:
         # Never over the legacy final path: a stop is often because the run was going badly,
