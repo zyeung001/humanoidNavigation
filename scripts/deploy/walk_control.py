@@ -51,6 +51,10 @@ every step (+3 / +6 / +11 deg at 1.1 / 2 / 3 s) and fell. A constant forward mom
 the steps gives sim the same creep, and with the network on roughly the old falls. What makes that moment on the robot
 is not known. Against moments of 0 / 0.2 / 0.35 N m: as before 6 of 12 up; steps at 0.8, the waist not pitching and the
 knees bending 1 deg per deg of forward lean 11 of 12. A knee gain of 2 fell without any moment.
+ON THE ROBOT (12/29, two runs of 3 s): no forward creep, the lean stayed within -7..+0.3 deg while stepping, but it tipped BACK
+at the end, to -12.7 and -7 deg (the feet hold about -9). In sim that is a moment of 0 to -0.1, not +0.2: the forward moment is
+not the same in every run. Both had started leaning back (-4.5, -2.0), which guards against a fall --steady does not have. So
+it now starts upright (STEADY_READY_DEG) and steers to 0: with moments -0.15 / -0.07 / 0.1 / 0.28 16 of 16 up, 14 of 16 before.
 """
 
 from __future__ import annotations
@@ -62,8 +66,9 @@ KNEE_BACK_DEG = 20.0            # the walk needs this much; in sim 12/12 robots 
 JVEL_ALPHA = 1.0                # training had no joint-speed filter; the standing one (0.35) cost 3 of 24
 LEG_SLOW_S = 0.20               # s, first-order lag on the hip and knee commands while walking
 LEAN_READY_DEG = (-4.5, -1.5)    # forward lean the first step may start from (- = back)
+STEADY_READY_DEG = (-2.0, 1.0)   # ... with --steady
 STEADY = dict(net_scale=0.0, step_scale=0.8, lean_gain=1.0, hold_waist_pitch=True)
-LEAN_AIM_DEG, LEAN_KNEE_MAX_DEG, LEAN_TAU_S = -2.0, 12.0, 0.15       # what lean_gain steers to, its limit, its filter
+LEAN_AIM_DEG, LEAN_KNEE_MAX_DEG, LEAN_TAU_S = 0.0, 12.0, 0.15       # what lean_gain steers to, its limit, its filter
 JVEL_CLAMP = 4.0                # rad/s; the walk itself peaks at 2.5
 
 
@@ -130,7 +135,7 @@ class TiltFilter:
 
 
 class LeanStart:
-    """While the robot stands: how far to bend the knees to lean slightly back, and whether it may take its first step."""
+    """While the robot stands: how far to bend the knees to lean as the walk needs it, and whether it may take its first step."""
 
     def __init__(self, dt, window=LEAN_READY_DEG, gain=0.4, max_rate=0.5, trim_deg=(-1.0, 2.5),
                  settled_deg=1.0, calm_rad_s=0.15, calm_s=1.0):
@@ -165,7 +170,7 @@ class LeanStart:
             return txt + ": the weight is too far FORWARD to walk. Set it down again, leaning a little back"
         if self.trim <= self.trim_deg[0] and self.lean < self.window[0]:
             return txt + ": the weight is too far BACK to walk. Set it down again, a little further forward"
-        return txt + f": adjusting to {-self.window[1]:g}-{-self.window[0]:g} deg back. Hands off"
+        return txt + f": adjusting to between {self.window[0]:+g} and {self.window[1]:+g} deg (- = back). Hands off"
 
 
 class WalkController:

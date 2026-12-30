@@ -188,7 +188,7 @@ def test_steady_stepping_bends_the_knees_against_a_forward_lean_only(bundle):
         s = _leaning(lean), np.zeros(3, np.float32), np.zeros(17, np.float32)
         return np.degrees([ctrl.step(*s, g)[1] for g in times])
     extra = run(4.0) - run(4.0, lean_gain=0.0)
-    np.testing.assert_allclose(extra[80:120][:, knees], 6.0, atol=0.1)      # 1 deg per deg forward of -2
+    np.testing.assert_allclose(extra[80:120][:, knees], 4.0, atol=0.1)      # 1 deg per deg of forward lean
     assert np.abs(extra[:40]).max() < 1e-4 and np.abs(extra[-20:]).max() < 1e-4 and np.abs(np.diff(extra, axis=0)).max() < 0.6
     assert np.abs(np.delete(extra, knees, 1)).max() < 1e-4
     np.testing.assert_allclose(run(-4.0), run(-4.0, lean_gain=0.0), atol=1e-4)

@@ -93,7 +93,8 @@ class RobotLoop:
         self.tilt = self.wc.TiltFilter()
         self.ctrl = self.wc.WalkController(self.map, self.policy, builder, gait, leg_slow_s=self.leg_slow_s,
                                            **self.walk_kw)
-        self.starter = self.wc.LeanStart(dt) if self.lean_start else None
+        self.starter = self.wc.LeanStart(
+            dt, window=self.wc.STEADY_READY_DEG if self.walk_kw.get("lean_gain") else self.wc.LEAN_READY_DEG) if self.lean_start else None
 
     def __call__(self, _obs):
         a, w, q = self._sensors
